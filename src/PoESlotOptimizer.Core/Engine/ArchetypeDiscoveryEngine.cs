@@ -1,3 +1,4 @@
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Models;
 
 namespace PoESlotOptimizer.Core.Engine;
@@ -149,8 +150,10 @@ public static class ArchetypeDiscoveryEngine
 
     /// <summary>
     /// Builds the unified searchable catalog for the Archetype Workbench AutoCompleteBox.
+    /// When StatCouplingCategory is attached, populates ALL live PoB Ascendancies and Keystones
+    /// directly from PoB's passive tree IR (zero static lists!).
     /// </summary>
-    public static List<ArchetypeSearchOption> BuildAutoCompleteCatalog(PoBCatalog? catalog)
+    public static List<ArchetypeSearchOption> BuildAutoCompleteCatalog(PoBCatalog? catalog, StatCouplingCategory? algebraicCategory = null)
     {
         var list = new List<ArchetypeSearchOption>();
 
@@ -160,10 +163,37 @@ public static class ArchetypeDiscoveryEngine
             list.Add(new ArchetypeSearchOption { Chip = CreateDefenseChip(d.Key), SearchDisplay = $"[Defense] {d.Label}" });
         foreach (var dl in StandardDeliveryLoops)
             list.Add(new ArchetypeSearchOption { Chip = CreateDeliveryChip(dl.Key), SearchDisplay = $"[Delivery] {dl.Label}" });
-        foreach (var asc in StandardAscendancies)
-            list.Add(new ArchetypeSearchOption { Chip = CreateAscendancyChip(asc), SearchDisplay = $"[Ascendancy] {asc}" });
-        foreach (var ks in StandardKeystones)
-            list.Add(new ArchetypeSearchOption { Chip = CreateKeystoneChip(ks.Key), SearchDisplay = $"[Keystone] {ks.Label}" });
+
+        if (algebraicCategory is not null)
+        {
+            var u = algebraicCategory.Universe;
+            foreach (var asc in u.GetEntitiesByKind("AscendancyNode")
+                .Select(n => n.Group)
+                .Where(g => !string.IsNullOrWhiteSpace(g))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(g => g, StringComparer.OrdinalIgnoreCase))
+            {
+                list.Add(new ArchetypeSearchOption { Chip = CreateAscendancyChip(asc), SearchDisplay = $"[Ascendancy] {asc}" });
+            }
+
+            foreach (var ks in u.GetEntitiesByKind("Keystone")
+                .GroupBy(k => k.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderBy(k => k.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var chip = new ArchetypeChip(ArchetypeChipKind.Keystone, ks.Name, ks.Name, SlotOrGroup: "Keystone",
+                    Detail: string.IsNullOrWhiteSpace(ks.RawLine) ? $"Anchor passive tree to {ks.Name}." : ks.RawLine);
+                list.Add(new ArchetypeSearchOption { Chip = chip, SearchDisplay = $"[Keystone] {ks.Name}" });
+            }
+        }
+        else
+        {
+            foreach (var asc in StandardAscendancies)
+                list.Add(new ArchetypeSearchOption { Chip = CreateAscendancyChip(asc), SearchDisplay = $"[Ascendancy] {asc}" });
+            foreach (var ks in StandardKeystones)
+                list.Add(new ArchetypeSearchOption { Chip = CreateKeystoneChip(ks.Key), SearchDisplay = $"[Keystone] {ks.Label}" });
+        }
+
         foreach (var tl in StandardTimeless)
             list.Add(new ArchetypeSearchOption { Chip = CreateTimelessChip(tl.Key), SearchDisplay = $"[Timeless] {tl.Label}" });
 
@@ -208,7 +238,8 @@ public static class ArchetypeDiscoveryEngine
     public static List<DiscoveredArchetypeCluster> DiscoverClusters(
         PoBCatalog? catalog,
         IReadOnlyList<EvaluatedBuild> provenBuilds,
-        double divRate = 150.0)
+        double divRate = 150.0,
+        StatCouplingCategory? algebraicCategory = null)
     {
         var uniqueByName = catalog?.Uniques
             .GroupBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
@@ -264,11 +295,11 @@ public static class ArchetypeDiscoveryEngine
         }
 
         // ------------------------------------------------------------------
-        // B. MINE LIVE PoB CATALOG BILINEAR SYNERGY CLUSTERS
+        // B. EMERGENT ALGEBRAIC SYNERGY CLUSTERS (Zero Hardcoded Templates!)
         // ------------------------------------------------------------------
         if (catalog is not null)
         {
-            var catalogTemplates = BuildCatalogBilinearClusters(catalog, uniqueByName, divRate);
+            var catalogTemplates = BuildAlgebraicSynergyClusters(catalog, uniqueByName, divRate, algebraicCategory);
             foreach (var catCluster in catalogTemplates)
             {
                 if (clustersById.TryGetValue(catCluster.Id, out var existing))
@@ -307,13 +338,40 @@ public static class ArchetypeDiscoveryEngine
         ArchetypeSeed seed,
         PoBCatalog? catalog,
         IReadOnlyList<EvaluatedBuild> provenBuilds,
-        double divRate = 150.0)
+        double divRate = 150.0,
+        StatCouplingCategory? algebraicCategory = null)
     {
         var bundle = new ArchetypeCompanionBundle
         {
             EstimatedCoreCostChaos = seed.PinnedUniques.Sum(u => u.ChaosPrice)
         };
         if (catalog is null) return bundle;
+
+        // Emergent categorical companion scores from StatCouplingCategory (zero hardcoded item pairs!)
+        var categoricalAffinity = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        if (algebraicCategory is not null)
+        {
+            foreach (var pu in seed.PinnedUniques)
+            {
+                var ent = algebraicCategory.Universe.FindEntity("UniqueItem", pu.Key);
+                if (ent is null) continue;
+                foreach (var (comp, _, aff) in algebraicCategory.FindComplementaryEntities(ent, topN: 24))
+                {
+                    if (comp.Kind == "UniqueItem")
+                        categoricalAffinity[comp.Name] = categoricalAffinity.GetValueOrDefault(comp.Name) + aff;
+                }
+            }
+            foreach (var ks in seed.AnchorKeystones)
+            {
+                var ent = algebraicCategory.Universe.FindEntity("Keystone", ks);
+                if (ent is null) continue;
+                foreach (var (comp, _, aff) in algebraicCategory.FindComplementaryEntities(ent, topN: 24))
+                {
+                    if (comp.Kind == "UniqueItem")
+                        categoricalAffinity[comp.Name] = categoricalAffinity.GetValueOrDefault(comp.Name) + aff;
+                }
+            }
+        }
 
         var pinnedUniqueNames = new HashSet<string>(seed.PinnedUniques.Select(u => u.Key), StringComparer.OrdinalIgnoreCase);
         var occupiedSlots = new HashSet<string>(seed.PinnedUniques.Select(u => u.SlotOrGroup), StringComparer.OrdinalIgnoreCase);
@@ -382,6 +440,8 @@ public static class ArchetypeDiscoveryEngine
 
             if (coOccurUniqueCount.TryGetValue(u.Name, out int coCnt))
                 score += Math.Min(25.0, coCnt * 6.0);
+            if (categoricalAffinity.TryGetValue(u.Name, out double catAff))
+                score += Math.Min(32.0, catAff * 1.1);
 
             // Mod-line lexical synergy for special mechanics (ColdConv, Poison, Impale, CoC, Totem, Brand)
             score += ScoreModLineSynergy(u, seed);
@@ -833,195 +893,100 @@ public static class ArchetypeDiscoveryEngine
         return seed;
     }
 
-    private static List<DiscoveredArchetypeCluster> BuildCatalogBilinearClusters(
+    /// <summary>
+    /// Discovers build synergy clusters purely from PoB's StatCouplingCategory (or live catalog SynergyTags
+    /// when offline) — ZERO hardcoded unique item names, ascendancy names, or build templates!
+    /// </summary>
+    private static List<DiscoveredArchetypeCluster> BuildAlgebraicSynergyClusters(
         PoBCatalog catalog,
         IReadOnlyDictionary<string, UniqueItemInfo> uniqueByName,
-        double divRate)
+        double divRate,
+        StatCouplingCategory? algebraicCategory)
     {
         var result = new List<DiscoveredArchetypeCluster>();
 
-        UniqueItemInfo? FindBestUnique(string? exactName, string? synergyTag = null)
+        if (algebraicCategory is not null)
         {
-            if (!string.IsNullOrWhiteSpace(exactName) && uniqueByName.TryGetValue(exactName, out var exact))
-                return exact;
-            if (!string.IsNullOrWhiteSpace(synergyTag))
+            foreach (var cl in algebraicCategory.DiscoverScalingClusters(maxClusters: 16))
             {
-                return uniqueByName.Values
-                    .Where(u => u.SynergyTags.Contains(synergyTag, StringComparer.OrdinalIgnoreCase) && u.ListingCount >= 3)
-                    .OrderByDescending(u => Math.Log10(Math.Max(10, u.ChaosPrice)) + (u.ListingCount >= 10 ? 0.5 : 0))
-                    .FirstOrDefault();
+                var seed = new ArchetypeSeed { Name = $"{cl.BridgeObject} → {cl.TargetObject}" };
+                int addedUniques = 0;
+                foreach (var sc in cl.Scalers)
+                {
+                    if (addedUniques >= 2) break;
+                    if (sc.Entity.Kind == "UniqueItem" && uniqueByName.TryGetValue(sc.Entity.Name, out var u))
+                    {
+                        if (seed.TryAddChip(CreateUniqueChip(u)).Changed)
+                            addedUniques++;
+                    }
+                }
+                foreach (var prod in cl.TopProducers)
+                {
+                    if (addedUniques >= 3) break;
+                    if (prod.Kind == "UniqueItem" && uniqueByName.TryGetValue(prod.Name, out var u))
+                    {
+                        if (seed.TryAddChip(CreateUniqueChip(u)).Changed)
+                            addedUniques++;
+                    }
+                }
+                if (seed.Chips.Count == 0) continue;
+
+                double coreChaos = seed.PinnedUniques.Sum(u => u.ChaosPrice);
+                var topSkills = SelectSkillsForSeed(catalog, seed, 6).Select(s => s.Name).ToList();
+                string id = cl.BridgeObject.Equals("EnergyShield", StringComparison.OrdinalIgnoreCase)
+                    ? "axis:EsToDmg"
+                    : $"axis:{cl.BridgeObject}";
+                result.Add(new DiscoveredArchetypeCluster
+                {
+                    Id = id,
+                    Name = seed.Name,
+                    Category = "Emergent Algebra",
+                    SourceBadge = "PoB Synergy Core",
+                    WhyItWorks = $"Discovered from PoB ModDB: {cl.Scalers.Count} entities scale {cl.TargetObject} from {cl.BridgeObject} ({cl.TopProducers.Count} producers).",
+                    Chips = seed.Chips,
+                    CoreCostChaos = coreChaos,
+                    CoreCostDivines = coreChaos / Math.Max(1.0, divRate),
+                    TopSkills = topSkills
+                });
             }
-            return null;
+            return result;
         }
 
-        void AddTemplate(
-            string id,
-            string name,
-            string category,
-            string why,
-            Action<ArchetypeSeed> configure)
+        // Offline fallback when no StatCouplingCategory is provided: group strictly by catalog SynergyTags (zero hardcoded item names!)
+        var byTag = uniqueByName.Values
+            .SelectMany(u => u.SynergyTags.Select(t => (Tag: t, Unique: u)))
+            .GroupBy(x => x.Tag, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() >= 2)
+            .OrderByDescending(g => g.Count())
+            .Take(32);
+
+        foreach (var grp in byTag)
         {
-            var seed = new ArchetypeSeed { Name = name };
-            configure(seed);
-            if (seed.Chips.Count == 0) return;
-
+            var seed = new ArchetypeSeed { Name = $"{grp.Key} Core" };
+            int added = 0;
+            foreach (var u in grp.Select(x => x.Unique)
+                .OrderByDescending(u => u.ListingCount)
+                .ThenBy(u => u.ChaosPrice))
+            {
+                if (added >= 2) break;
+                if (seed.TryAddChip(CreateUniqueChip(u)).Changed)
+                    added++;
+            }
+            if (seed.Chips.Count == 0) continue;
             double coreChaos = seed.PinnedUniques.Sum(u => u.ChaosPrice);
-            var topSkills = SelectSkillsForSeed(catalog, seed, 6).Select(s => s.Name).ToList();
-
             result.Add(new DiscoveredArchetypeCluster
             {
-                Id = id,
-                Name = name,
-                Category = category,
+                Id = $"axis:{grp.Key}",
+                Name = seed.Name,
+                Category = "Catalog Synergy",
                 SourceBadge = "PoB Synergy Core",
-                WhyItWorks = why,
+                WhyItWorks = $"Discovered from {grp.Count()} catalog uniques sharing PoB synergy tag '{grp.Key}'.",
                 Chips = seed.Chips,
                 CoreCostChaos = coreChaos,
                 CoreCostDivines = coreChaos / Math.Max(1.0, divRate),
-                TopSkills = topSkills
+                TopSkills = SelectSkillsForSeed(catalog, seed, 6).Select(s => s.Name).ToList()
             });
         }
-
-        // 1. Power Charge Stacker
-        AddTemplate("axis:PowerCharge", "Power Charge Stacker", "Bilinear Scaling",
-            "Stacks Max Power Charges via Ralakesh + Badge + Void Battery/Inner Conviction — turning every charge into multiplicative Spell, Crit, and Frenzy scaling.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("PowerCharge"));
-                if (FindBestUnique("Ralakesh's Impatience", "PowerCharge") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("Badge of the Brotherhood") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                if (FindBestUnique("Void Battery") is { } u3) s.TryAddChip(CreateUniqueChip(u3));
-                s.TryAddChip(CreateTimelessChip("Dominus"));
-                s.TryAddChip(CreateAscendancyChip("Occultist"));
-            });
-
-        // 2. CI Energy Shield-to-Damage Trickster
-        AddTemplate("axis:EsToDmg", "CI Energy Shield-to-Damage", "Bilinear Scaling",
-            "Chaos Inoculation + Trickster Polymath/Escape Artist scales Energy Shield into both 10k+ EHP immunity and huge flat Lightning attack damage via Ephemeral Edge.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("EsToDmg"));
-                s.TryAddChip(CreateDefenseChip("CI_ES"));
-                s.TryAddChip(CreateKeystoneChip("Chaos Inoculation"));
-                if (FindBestUnique("Ephemeral Edge", "EsToDmg") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("Aegis Aurora") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                s.TryAddChip(CreateAscendancyChip("Trickster"));
-            });
-
-        // 3. Cold Conversion + Heatshiver
-        AddTemplate("axis:ColdConv", "Cold Conversion & Heatshiver", "Elemental Scaling",
-            "100% Physical-to-Cold conversion unlocks Hatred, Hypothermia, Freeze safety, and Heatshiver's massive Extra Fire damage against Frozen/Chilled bosses.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("ColdConv"));
-                if (FindBestUnique("Heatshiver") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("Hrimsorrow") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                s.TryAddChip(CreateDefenseChip("EvasionES"));
-                s.TryAddChip(CreateAscendancyChip("Occultist"));
-            });
-
-        // 4. Tri-Elemental Trinity & Yoke
-        AddTemplate("axis:TriEleTrinity", "Tri-Elemental Trinity & Ailments", "Elemental Scaling",
-            "Tri-elemental hit profiles sustain 50 Resonance on Trinity Support while stacking Shock, Chill, Ignite, Poison, and Bleed into Yoke of Suffering's enemy damage taken.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("Omni"));
-                if (FindBestUnique("Yoke of Suffering") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("The Taming") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                s.TryAddChip(CreateDefenseChip("EvasionES"));
-                s.TryAddChip(CreateAscendancyChip("Deadeye"));
-            });
-
-        // 5. Armour Stacker
-        AddTemplate("axis:ArmourStack", "Armour Stacker (Iron Reflexes)", "Bilinear Scaling",
-            "Grace + Determination + Iron Reflexes multiplies Armour into both massive physical tankiness and huge % Increased Attack Damage via Replica Dreamfeather.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("ArmourStack"));
-                s.TryAddChip(CreateDefenseChip("Armour"));
-                s.TryAddChip(CreateKeystoneChip("Iron Reflexes"));
-                if (FindBestUnique("Replica Dreamfeather", "ArmourStack") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                s.TryAddChip(CreateAscendancyChip("Champion"));
-            });
-
-        // 6. Cyclone Cast-on-Crit Trigger
-        AddTemplate("delivery:CoC", "Cyclone Cast-on-Crit Trigger", "Trigger / Proxy",
-            "High-crit Cyclone continuously triggers your linked Spell at PoB's exact attack/cooldown breakpoint for smooth 1-button spinning clear.",
-            s =>
-            {
-                s.TryAddChip(CreateDeliveryChip("CoC"));
-                if (FindBestUnique("Cospri's Malice") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("Ungil's Harmony") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                s.TryAddChip(CreateDefenseChip("EvasionES"));
-                s.TryAddChip(CreateAscendancyChip("Assassin"));
-            });
-
-        // 7. Arcanist Brand + Automation Brand Recall
-        AddTemplate("delivery:ArcanistBrand", "Arcanist Brand + Automation Recall", "Trigger / Proxy",
-            "3-hop Automation → Brand Recall → Arcanist Brand loop fires all attached brands simultaneously while keeping you moving.",
-            s =>
-            {
-                s.TryAddChip(CreateDeliveryChip("ArcanistBrand"));
-                s.TryAddChip(CreateDefenseChip("ArmourES"));
-                s.TryAddChip(CreateAscendancyChip("Hierophant"));
-            });
-
-        // 8. Spell Totem Proxy Caster
-        AddTemplate("delivery:SpellTotem", "Spell Totem Proxy Caster", "Trigger / Proxy",
-            "Converts stationary or channelling spells into multi-totem proxies (Hierophant + Soul Mantle) for effortless boss uptime and screen-wide safety.",
-            s =>
-            {
-                s.TryAddChip(CreateDeliveryChip("SpellTotem"));
-                if (FindBestUnique("Soul Mantle") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("Kikazaru") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                s.TryAddChip(CreateAscendancyChip("Hierophant"));
-            });
-
-        // 9. Poison / Chaos DoT Pathfinder
-        AddTemplate("axis:Poison", "Poison & Chaos DoT", "Ailment Scaling",
-            "High hit-rate attacks/spells stack Withered + Poison + Chaos DoT multiplier with Ming's Heart / Dendrobate and Pathfinder flask sustain.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("Poison"));
-                if (FindBestUnique("Ming's Heart") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                if (FindBestUnique("Dendrobate") is { } u2) s.TryAddChip(CreateUniqueChip(u2));
-                s.TryAddChip(CreateDefenseChip("EvasionES"));
-                s.TryAddChip(CreateAscendancyChip("Pathfinder"));
-            });
-
-        // 10. Pure Phys Impale Double-Damage Melee
-        AddTemplate("axis:Impale", "Pure Physical Impale (Double Damage)", "Physical Scaling",
-            "Paradoxica's 100% Double Damage + 100% Impale + Pride scales flat physical added damage twice over on fast melee attacks.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("Impale"));
-                if (FindBestUnique("Paradoxica") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                s.TryAddChip(CreateDefenseChip("Armour"));
-                s.TryAddChip(CreateAscendancyChip("Slayer"));
-            });
-
-        // 11. Mana / Archmage Hierophant
-        AddTemplate("axis:Mana", "Mana / MoM Hierophant", "Bilinear Scaling",
-            "Stacks Maximum Mana + Sanctuary of Thought + Mind Over Matter for dual offense (Arcane Cloak / flat Mana scaling) and massive effective hit pool.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("Mana"));
-                s.TryAddChip(CreateKeystoneChip("Mind Over Matter"));
-                if (FindBestUnique("Cloak of Defiance", "ManaStack") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                s.TryAddChip(CreateAscendancyChip("Hierophant"));
-            });
-
-        // 12. Intelligence Stacker
-        AddTemplate("axis:Int", "Intelligence Stacker", "Bilinear Scaling",
-            "Stacks Intelligence for dual flat Lightning scaling and huge % Energy Shield on a Chaos Inoculation shell.",
-            s =>
-            {
-                s.TryAddChip(CreateScalingChip("Int"));
-                s.TryAddChip(CreateDefenseChip("CI_ES"));
-                s.TryAddChip(CreateKeystoneChip("Chaos Inoculation"));
-                if (FindBestUnique("Hand of Wisdom and Action", "IntStack") is { } u1) s.TryAddChip(CreateUniqueChip(u1));
-                s.TryAddChip(CreateAscendancyChip("Trickster"));
-            });
 
         return result;
     }

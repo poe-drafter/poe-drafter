@@ -888,4 +888,132 @@ public class GuiInteractableAuditTests
         Assert.Contains("41 min", recentTip);
         Assert.DoesNotContain("Cooldown:", recentText);
     }
+
+    [Fact]
+    public void StatefulLockToggles_DataDrivenCores_SlotUnits_AndEmptyFilterState_Work()
+    {
+        // 1. Verify BuildsDataGrid uses non-interactive vector badge (zero misleading DataGridCheckBoxColumn)
+        var doc = XDocument.Load(LocateMainWindowXaml());
+        var buildsGrid = doc.Descendants().First(e =>
+            e.Name.LocalName == "DataGrid"
+            && e.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value == "BuildsDataGrid");
+        Assert.DoesNotContain(buildsGrid.Descendants(), e => e.Name.LocalName == "DataGridCheckBoxColumn");
+
+        string tmpDb = Path.Combine(Path.GetTempPath(), $"poe_polish_{Guid.NewGuid():N}.db");
+        try
+        {
+            using var vm = new MainViewModel(tmpDb);
+
+            // 2. Strictly data-driven Discovered Cores: empty before Draft Builds has run (no a-priori guesses!)
+            Assert.Empty(vm.DiscoveredArchetypes);
+            Assert.False(vm.HasDiscoveredCores);
+            Assert.True(vm.ShowPreDraftCoreHint);
+            Assert.False(vm.ShowDiscoveredCorePills);
+
+            // 3. SlotChoice unit-consistent formatting + empty-filter state + 1-click ResetBuildFilters
+            vm.LoadBuildsForTest(
+            [
+                new EvaluatedBuild
+                {
+                    SkillName = "Armageddon Brand", Archetype = "Spell", TotalCostChaos = 2100, TotalCostDivines = 14.0,
+                    EffectiveDps = 6_750_000, EffectiveHealthPool = 46_500, ClearScore = 100, EaseScore = 99, IsFeasible = true,
+                    Slots =
+                    [
+                        new SlotChoice { Slot = "Weapon 1", Name = "Endgame Crafted Wand", ChaosPrice = 1800 },
+                        new SlotChoice { Slot = "Body Armour", Name = "Armageddon Brand", ChaosPrice = 81 },
+                        new SlotChoice { Slot = "Weapon 2", Name = "Tier 4 Caster Shield", ChaosPrice = 0 }
+                    ]
+                }
+            ]);
+
+            Assert.Equal(3, vm.SelectedBuildSlots.Count);
+            Assert.Equal("12d", vm.SelectedBuildSlots[0].CostCompact);
+            Assert.Equal("81c", vm.SelectedBuildSlots[1].CostCompact);
+            Assert.Equal("—", vm.SelectedBuildSlots[2].CostCompact);
+
+            // Filtering down to 0 matches activates empty-filter overlay; Clear Filters restores all rows
+            vm.SkillFilterText = "NonExistentSkillXYZ";
+            vm.CommitSkillFilterNow();
+            Assert.Empty(vm.FilteredBuilds);
+            Assert.True(vm.ShowNoMatchingBuildsEmptyState);
+            Assert.True(vm.HasActiveBuildFilters);
+
+            vm.ResetBuildFiltersCommand.Execute(null);
+            Assert.Single(vm.FilteredBuilds);
+            Assert.False(vm.ShowNoMatchingBuildsEmptyState);
+            Assert.False(vm.HasActiveBuildFilters);
+
+            // 4. Stateful bulk lock/unlock toggle buttons in View B Optimizer
+            var character = new ImportedCharacterInfo
+            {
+                Level = 92,
+                ClassName = "Ranger",
+                AscendancyName = "Deadeye",
+                AllocatedNodes = 110,
+                AllocatedNodeIds = [101, 102],
+                AnointNotable = "Charisma",
+                MainSkillName = "Lightning Arrow",
+                MainSkillSlot = "Body Armour",
+                MainSupportNames = ["Trinity", "Inspiration"],
+                EquippedItems =
+                [
+                    new ImportedItemEntry { Slot = "Gloves", Name = "Viper Grip", BaseType = "Slink Gloves", Rarity = "RARE" },
+                    new ImportedItemEntry { Slot = "Belt", Name = "Gale Buckle", BaseType = "Stygian Vise", Rarity = "RARE" }
+                ]
+            };
+            var baseline = new PoBEvalResult { Success = true, CombinedDps = 1_500_000, EffectiveHealthPool = 35_000 };
+            vm.LoadOptimizerPreviewForTest(character, baseline, []);
+
+            // Initially all locked -> neutral labels, Unlock All
+            Assert.False(vm.IsOptGearUnlocked);
+            Assert.False(vm.IsOptGemsUnlocked);
+            Assert.False(vm.IsOptTreeUnlocked);
+            Assert.False(vm.HasAnyOptUnlocked);
+            Assert.Equal("Unlock Gear", vm.OptGearToggleLabel);
+            Assert.Equal("Unlock Gems", vm.OptGemsToggleLabel);
+            Assert.Equal("Unlock Tree", vm.OptTreeToggleLabel);
+            Assert.Equal("Unlock All", vm.OptAllLockToggleLabel);
+
+            // Click Unlock Gear -> highlights active & flips to Lock Gear; global button flips to Lock All
+            vm.ToggleOptGearLockCommand.Execute(null);
+            Assert.True(vm.IsOptGearUnlocked);
+            Assert.Equal("Lock Gear", vm.OptGearToggleLabel);
+            Assert.True(vm.HasAnyOptUnlocked);
+            Assert.Equal("Lock All", vm.OptAllLockToggleLabel);
+
+            // Manually re-lock 1 gear chip -> partial label Lock Gear (N-1/N)
+            int gearTotal = vm.OptimizerGearChips.Count;
+            Assert.True(gearTotal >= 2);
+            vm.ToggleOptimizerChip(vm.OptimizerGearChips[0]);
+            Assert.True(vm.IsOptGearUnlocked);
+            Assert.Equal($"Lock Gear ({gearTotal - 1}/{gearTotal})", vm.OptGearToggleLabel);
+
+            // Clicking Lock Gear (1/2) locks the remaining gear chip cleanly -> flips back to Unlock Gear & Unlock All
+            vm.ToggleOptGearLockCommand.Execute(null);
+            Assert.False(vm.IsOptGearUnlocked);
+            Assert.Equal("Unlock Gear", vm.OptGearToggleLabel);
+            Assert.False(vm.HasAnyOptUnlocked);
+            Assert.Equal("Unlock All", vm.OptAllLockToggleLabel);
+
+            // Clicking Unlock All unlocks Gear, Gems, and Tree together; clicking Lock All locks everything back
+            vm.ToggleOptAllLockCommand.Execute(null);
+            Assert.True(vm.IsOptGearUnlocked);
+            Assert.True(vm.IsOptGemsUnlocked);
+            Assert.True(vm.IsOptTreeUnlocked);
+            Assert.Equal("Lock Gear", vm.OptGearToggleLabel);
+            Assert.Equal("Lock Gems", vm.OptGemsToggleLabel);
+            Assert.Equal("Lock Tree", vm.OptTreeToggleLabel);
+            Assert.Equal("Lock All", vm.OptAllLockToggleLabel);
+
+            vm.ToggleOptAllLockCommand.Execute(null);
+            Assert.False(vm.HasAnyOptUnlocked);
+            Assert.Equal("Unlock All", vm.OptAllLockToggleLabel);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            if (File.Exists(tmpDb)) File.Delete(tmpDb);
+            if (File.Exists(tmpDb + ".evalcache.db")) File.Delete(tmpDb + ".evalcache.db");
+        }
+    }
 }

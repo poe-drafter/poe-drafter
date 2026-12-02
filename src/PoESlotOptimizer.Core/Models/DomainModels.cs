@@ -565,10 +565,22 @@ public sealed class SlotChoice
     public string Name { get; set; } = "";
     public string Kind { get; set; } = ""; // Active, Support, Unique, Baseline Rare
     public double ChaosPrice { get; set; }
+    public double DivinePrice { get; set; }
     public double MarginalDpsGainPct { get; set; }
     public double MarginalEhpGainPct { get; set; }
     public int ListingCount { get; set; }
     public string Notes { get; set; } = "";
+
+    public string CostCompact =>
+        ChaosPrice < 0.5 ? "—" :
+        DivinePrice >= 1.0 ? $"{DivinePrice:0.#}d" :
+        ChaosPrice >= 1000.0 ? $"{ChaosPrice / 1000.0:0.#}k c" :
+        $"{ChaosPrice:0.#}c";
+
+    public string CostTooltip =>
+        ChaosPrice < 0.5 ? "Included / baseline slot (0c)" :
+        DivinePrice >= 0.1 ? $"{ChaosPrice:N0}c ({DivinePrice:0.##} Div)" :
+        $"{ChaosPrice:N0}c";
 
     public string MarginalDpsDisplay =>
         Math.Abs(MarginalDpsGainPct) < 0.05 ? "—" : $"{MarginalDpsGainPct:+0.0;-0.0;0}%";

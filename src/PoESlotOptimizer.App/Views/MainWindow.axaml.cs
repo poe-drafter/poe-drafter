@@ -1,8 +1,11 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using PoESlotOptimizer.App.Services;
 using PoESlotOptimizer.App.ViewModels;
 using PoESlotOptimizer.Core.Models;
 using ScottPlot;
@@ -20,6 +23,8 @@ public partial class MainWindow : Window
     private double _lastNormalWidth = 1360;
     private double _lastNormalHeight = 860;
     private Avalonia.PixelPoint? _lastNormalPosition;
+
+    public ScreenshotCaptureOptions? ScreenshotOptions { get; init; }
 
     public MainWindow()
     {
@@ -211,6 +216,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
     {
+        if (ScreenshotOptions is not null) return;
         if (DataContext is not MainViewModel vm) return;
         CaptureNormalBounds();
         var prefs = vm.Preferences;
@@ -227,28 +233,37 @@ public partial class MainWindow : Window
 
     private async void OnWindowOpened(object? sender, EventArgs e)
     {
-        // Restore saved window bounds clamped safely onto attached monitors (handles unplugged displays & DPI changes)
-        var monitors = Screens.All
-            .OrderByDescending(s => s.IsPrimary)
-            .Select(s => (s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height, s.Scaling))
-            .ToList();
-
-        var prefs = (DataContext as MainViewModel)?.Preferences;
-        var resolved = PoESlotOptimizer.App.Services.UiPreferences.ResolveClampedWindowBounds(
-            prefs?.WindowWidth, prefs?.WindowHeight, prefs?.WindowX, prefs?.WindowY,
-            MinWidth, MinHeight, monitors);
-
-        Width = resolved.Width;
-        Height = resolved.Height;
-        _lastNormalWidth = resolved.Width;
-        _lastNormalHeight = resolved.Height;
-        if (resolved.UseSavedPosition)
+        if (ScreenshotOptions is { } shot)
         {
-            Position = new Avalonia.PixelPoint(resolved.X, resolved.Y);
-            _lastNormalPosition = Position;
+            WindowState = WindowState.Normal;
+            Width = shot.Width;
+            Height = shot.Height;
         }
-        if (prefs?.WindowMaximized == true)
-            WindowState = WindowState.Maximized;
+        else
+        {
+            // Restore saved window bounds clamped safely onto attached monitors (handles unplugged displays & DPI changes)
+            var monitors = Screens.All
+                .OrderByDescending(s => s.IsPrimary)
+                .Select(s => (s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height, s.Scaling))
+                .ToList();
+
+            var prefs = (DataContext as MainViewModel)?.Preferences;
+            var resolved = PoESlotOptimizer.App.Services.UiPreferences.ResolveClampedWindowBounds(
+                prefs?.WindowWidth, prefs?.WindowHeight, prefs?.WindowX, prefs?.WindowY,
+                MinWidth, MinHeight, monitors);
+
+            Width = resolved.Width;
+            Height = resolved.Height;
+            _lastNormalWidth = resolved.Width;
+            _lastNormalHeight = resolved.Height;
+            if (resolved.UseSavedPosition)
+            {
+                Position = new Avalonia.PixelPoint(resolved.X, resolved.Y);
+                _lastNormalPosition = Position;
+            }
+            if (prefs?.WindowMaximized == true)
+                WindowState = WindowState.Maximized;
+        }
 
         if (DataContext is MainViewModel vm)
         {
@@ -262,6 +277,64 @@ public partial class MainWindow : Window
             UpdateFrontierPlot(resetLimits: true);
             UpdateOptimizerFrontierPlot(resetLimits: true);
             await vm.InitializeAsync();
+
+            if (ScreenshotOptions is { } shotOpts)
+            {
+                await RunAutomatedScreenshotCaptureAsync(vm, shotOpts);
+            }
+        }
+    }
+
+    private async Task RunAutomatedScreenshotCaptureAsync(MainViewModel vm, ScreenshotCaptureOptions opts)
+    {
+        try
+        {
+            await vm.WaitForBackgroundWarmupAsync();
+
+            if (opts.RunDraft)
+            {
+                if (opts.MaxSkills > 0)
+                    vm.MaxSkillsToEvaluate = Math.Min(vm.MaxSkillsLimit, opts.MaxSkills);
+
+                if (vm.RunOptimizationCommand.CanExecute(null))
+                    await vm.RunOptimizationCommand.ExecuteAsync(null);
+
+                if (vm.SelectedBuild is null)
+                    vm.SelectedBuild = vm.FilteredBuilds.FirstOrDefault(b => b.IsParetoOptimal)
+                        ?? vm.FilteredBuilds.FirstOrDefault();
+            }
+
+            // Ensure crisp layout + fresh ScottPlot render pass before bitmap capture
+            UpdateFrontierPlot(resetLimits: true);
+            UpdateOptimizerFrontierPlot(resetLimits: true);
+            UpdateLayout();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+            await Task.Delay(350);
+            UpdateLayout();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+
+            double dipW = Bounds.Width > 0 ? Bounds.Width : opts.Width;
+            double dipH = Bounds.Height > 0 ? Bounds.Height : opts.Height;
+            int pxW = Math.Max(1, (int)Math.Round(dipW * opts.Scale));
+            int pxH = Math.Max(1, (int)Math.Round(dipH * opts.Scale));
+            var dpi = new Vector(96.0 * opts.Scale, 96.0 * opts.Scale);
+
+            string? outDir = Path.GetDirectoryName(opts.OutputPath);
+            if (!string.IsNullOrEmpty(outDir))
+                Directory.CreateDirectory(outDir);
+
+            using var rtb = new RenderTargetBitmap(new Avalonia.PixelSize(pxW, pxH), dpi);
+            rtb.Render(this);
+            rtb.Save(opts.OutputPath);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Screenshot capture failed: {ex}");
+            Environment.ExitCode = 1;
+        }
+        finally
+        {
+            Close();
         }
     }
 
@@ -311,7 +384,16 @@ public partial class MainWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (DataContext is not MainViewModel) return;
+        if (DataContext is not MainViewModel vm) return;
+
+        // Escape cancels an in-progress draft or optimization run when no text input consumed it
+        if (e.Key == Key.Escape && !e.Handled && vm.IsBusy && vm.CancelOperationCommand.CanExecute(null))
+        {
+            vm.CancelOperationCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
         if (!e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
 
         if (e.Key == Key.F)
@@ -322,6 +404,12 @@ public partial class MainWindow : Window
                 _ => ArchetypePieceSearchBox
             };
             FocusAndSelectAutoComplete(target);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter && vm.UnifiedOptimizeCommand.CanExecute(null))
+        {
+            FocusManager?.ClearFocus();
+            vm.UnifiedOptimizeCommand.Execute(null);
             e.Handled = true;
         }
     }
@@ -666,8 +754,40 @@ public partial class MainWindow : Window
             plot.Legend.OutlineColor = Color.FromHex("#D5DBE5");
             plot.Legend.FontColor = Color.FromHex("#1A1E26");
         }
-        plot.Legend.FontSize = 11;
+        plot.Axes.Left.Label.FontSize = 11.5f;
+        plot.Axes.Bottom.Label.FontSize = 11.5f;
+        plot.Legend.FontSize = 10.5f;
+        plot.Legend.OutlineWidth = 0;
+        plot.Legend.ShadowColor = Colors.Transparent;
+        plot.Legend.BackgroundColor = Colors.Transparent;
     }
+
+    private ScottPlot.Panels.LegendPanel? _frontierLegendPanel;
+    private ScottPlot.Panels.LegendPanel? _optLegendPanel;
+
+    private static void ClearExternalLegend(ScottPlot.Plot plot, ref ScottPlot.Panels.LegendPanel? slot)
+    {
+        if (slot is not null)
+        {
+            plot.Axes.Remove(slot);
+            slot = null;
+        }
+    }
+
+    private static void ShowSingleBottomLegend(ScottPlot.Plot plot, ref ScottPlot.Panels.LegendPanel? slot)
+    {
+        ClearExternalLegend(plot, ref slot);
+        slot = plot.ShowLegend(Edge.Bottom);
+        slot.Legend.Orientation = Orientation.Horizontal;
+        slot.Legend.Alignment = Alignment.MiddleCenter;
+        slot.Legend.TightHorizontalWrapping = true;
+        slot.Legend.Padding = new PixelPadding(8, 2);
+        slot.Legend.InterItemPadding = new PixelPadding(12, 2);
+    }
+
+    private static string TruncateLegend(string text, int maxLen = 22)
+        => string.IsNullOrWhiteSpace(text) ? ""
+            : (text.Length <= maxLen ? text : text[..(maxLen - 1)].TrimEnd() + "…");
 
     private void UpdateFrontierPlot(bool resetLimits)
     {
@@ -690,41 +810,43 @@ public partial class MainWindow : Window
 
         if (mode == FrontierAxisMode.AllRounder)
         {
-            plot.XLabel("Effective Cost (Chaos, log — lower is cheaper)");
-            plot.YLabel("All-Rounder Score (DPS × Clear × Ease, log)");
+            plot.XLabel("Effective Cost (log)");
+            plot.YLabel("All-Rounder Score");
             plot.Axes.Bottom.SetTicks([1.0, 1.7, 2.3, 3.0, 3.7, 4.3], ["10c", "50c", "200c", "1k c", "5k c", "20k c"]);
             plot.Axes.Left.SetTicks([4.0, 4.7, 5.3, 6.0, 6.7, 7.3], ["10k", "50k", "200k", "1M", "5M", "20M"]);
         }
         else if (mode == FrontierAxisMode.ChillMapper)
         {
-            plot.XLabel("Effective Cost (Chaos, log — lower is cheaper)");
-            plot.YLabel("Chill Mapper Score (Clear × Ease × Map DPS)");
+            plot.XLabel("Effective Cost (log)");
+            plot.YLabel("Chill Mapper Score");
             plot.Axes.Bottom.SetTicks([1.0, 1.7, 2.3, 3.0, 3.7, 4.3], ["10c", "50c", "200c", "1k c", "5k c", "20k c"]);
         }
         else if (mode == FrontierAxisMode.DpsVsCost)
         {
-            plot.XLabel("Effective Cost (Chaos, log — lower is cheaper)");
-            plot.YLabel("Adjusted Boss DPS (log — higher is better)");
+            plot.XLabel("Effective Cost (log)");
+            plot.YLabel("Adjusted Boss DPS");
             plot.Axes.Bottom.SetTicks([1.0, 1.7, 2.3, 3.0, 3.7, 4.3], ["10c", "50c", "200c", "1k c", "5k c", "20k c"]);
             plot.Axes.Left.SetTicks([4.0, 4.7, 5.3, 6.0, 6.7, 7.3], ["10k", "50k", "200k", "1M", "5M", "20M"]);
         }
         else if (mode == FrontierAxisMode.DpsVsEhp)
         {
-            plot.XLabel("Survivability Index (Max-Hit Floor × Bounded Avoidance × Recovery, log)");
-            plot.YLabel("Adjusted Full DPS (log — higher is better)");
+            plot.XLabel("Survivability Index (log)");
+            plot.YLabel("Adjusted Full DPS");
             plot.Axes.Bottom.SetTicks([-0.52, -0.30, 0.0, 0.30, 0.50, 0.70, 1.0], ["0.3x", "0.5x", "1.0x", "2.0x", "3.2x", "5.0x", "10x"]);
             plot.Axes.Left.SetTicks([4.0, 4.7, 5.3, 6.0, 6.7, 7.3], ["10k", "50k", "200k", "1M", "5M", "20M"]);
         }
         else
         {
-            plot.XLabel("Scaling Efficiency (higher = faster scaling per cost)");
-            plot.YLabel("Max Scaling (DPS / c)");
+            plot.XLabel("Scaling Efficiency");
+            plot.YLabel("Max Scaling (DPS/c)");
             plot.Axes.Left.SetTicks([2, 3, 4, 5, 6], ["100", "1k", "10k", "100k", "1M"]);
         }
 
         var builds = vm.CurrentDisplayedBuilds;
         if (builds.Count == 0)
         {
+            ClearExternalLegend(plot, ref _frontierLegendPanel);
+            plot.HideLegend();
             _defaultLimits = mode switch
             {
                 FrontierAxisMode.AllRounder or FrontierAxisMode.DpsVsCost => new AxisLimits(1.0, 4.0, 4.0, 7.0),
@@ -755,7 +877,7 @@ public partial class MainWindow : Window
                 Color.FromHex(isDark ? "#9E5B5B" : "#C2410C"));
             warnSc.MarkerSize = 5.5f;
             warnSc.MarkerShape = MarkerShape.OpenTriangleUp;
-            warnSc.LegendText = "Warnings (Fragile/Res)";
+            warnSc.LegendText = "Warnings";
         }
 
         if (feasibleOther.Count > 0)
@@ -770,7 +892,7 @@ public partial class MainWindow : Window
                     lowClear.Select(b => GetChartY(b, mode)).ToArray(),
                     Color.FromHex(isDark ? "#4A5568" : "#94A3B8"));
                 scLow.MarkerSize = 5.5f;
-                scLow.LegendText = "Feasible (Lower Clear)";
+                scLow.LegendText = "Standard";
             }
             if (highClear.Count > 0)
             {
@@ -779,7 +901,7 @@ public partial class MainWindow : Window
                     highClear.Select(b => GetChartY(b, mode)).ToArray(),
                     Color.FromHex(isDark ? "#5E9EA0" : "#0F766E"));
                 scHigh.MarkerSize = 7.5f;
-                scHigh.LegendText = "Feasible (High Clear)";
+                scHigh.LegendText = "High Clear";
             }
         }
 
@@ -791,7 +913,7 @@ public partial class MainWindow : Window
                 Color.FromHex(isDark ? "#EAE2D2" : "#20242E"));
             line.LineWidth = 2.2f;
             line.MarkerSize = 9.5f;
-            line.LegendText = $"{vm.SelectedChartAxisMode} Best Value";
+            line.LegendText = "Best Value";
         }
 
         if (vm.SelectedBuild is not null)
@@ -803,13 +925,11 @@ public partial class MainWindow : Window
             sel.MarkerShape = MarkerShape.OpenCircle;
             sel.MarkerSize = 14f;
             sel.MarkerLineWidth = 2.5f;
-            sel.LegendText = vm.SelectedBuild.SkillDisplayName;
+            sel.LegendText = TruncateLegend(vm.SelectedBuild.SkillName, 20);
         }
 
-        // Park legend opposite the Pareto frontier corner so it never covers winners
-        plot.Legend.Alignment = mode is FrontierAxisMode.AllRounder or FrontierAxisMode.ChillMapper or FrontierAxisMode.DpsVsCost
-            ? Alignment.LowerRight
-            : Alignment.LowerLeft;
+        // Place a single compact horizontal legend outside the plot area so it NEVER overlaps scatter dots or stacks
+        ShowSingleBottomLegend(plot, ref _frontierLegendPanel);
         plot.Axes.AutoScale();
 
         var lim = plot.Axes.GetLimits();
@@ -902,7 +1022,12 @@ public partial class MainWindow : Window
             plot.Legend.OutlineColor = Color.FromHex("#D5DBE5");
             plot.Legend.FontColor = Color.FromHex("#1A1E26");
         }
-        plot.Legend.FontSize = 10.5f;
+        plot.Axes.Left.Label.FontSize = 11.5f;
+        plot.Axes.Bottom.Label.FontSize = 11.5f;
+        plot.Legend.FontSize = 10.0f;
+        plot.Legend.OutlineWidth = 0;
+        plot.Legend.ShadowColor = Colors.Transparent;
+        plot.Legend.BackgroundColor = Colors.Transparent;
     }
 
     private void UpdateOptimizerFrontierPlot(bool resetLimits)
@@ -913,8 +1038,8 @@ public partial class MainWindow : Window
         bool isDark = vm.IsDarkTheme;
         StyleOptPlotForTheme(isDark);
 
-        plot.XLabel("Upgrade Cost (Chaos, log — left is free/cheaper)");
-        plot.YLabel("PoB Full DPS (log — higher is stronger)");
+        plot.XLabel("Upgrade Cost (log)");
+        plot.YLabel("PoB Full DPS");
         plot.Axes.Bottom.SetTicks(
             [0.0, 1.04, 1.71, 2.30, 3.00, 3.70, 4.30],
             ["Free", "10c", "50c", "200c", "1k c", "5k c", "20k c"]);
@@ -926,6 +1051,8 @@ public partial class MainWindow : Window
         var sugs = vm.OptimizerSuggestions;
         if (baseEv is null || baseEv.CombinedDps <= 0 || sugs.Count == 0)
         {
+            ClearExternalLegend(plot, ref _optLegendPanel);
+            plot.HideLegend();
             plot.Axes.SetLimits(-0.2, 3.5, 4.5, 7.5);
             string msg = baseEv is { CombinedDps: > 0 }
                 ? "Unlock slots above and click Optimize Build to plot Best Value upgrades"
@@ -956,7 +1083,7 @@ public partial class MainWindow : Window
                 Color.FromHex(isDark ? "#D97706" : "#B45309"));
             rbSc.MarkerSize = 6.5f;
             rbSc.MarkerShape = MarkerShape.OpenTriangleUp;
-            rbSc.LegendText = "Needs Res/eHP Rebalance";
+            rbSc.LegendText = "Rebalance";
         }
 
         if (safeOther.Count > 0)
@@ -966,7 +1093,7 @@ public partial class MainWindow : Window
                 safeOther.Select(s => GetOptChartY(s.NewDps)).ToArray(),
                 Color.FromHex(isDark ? "#5E9EA0" : "#0F766E"));
             safeSc.MarkerSize = 7.0f;
-            safeSc.LegendText = "Safe Upgrades";
+            safeSc.LegendText = "Safe";
         }
 
         if (pareto.Count > 0)
@@ -991,7 +1118,7 @@ public partial class MainWindow : Window
             Color.FromHex(isDark ? "#38BDF8" : "#0284C7"));
         basePt.MarkerShape = MarkerShape.FilledDiamond;
         basePt.MarkerSize = 11.5f;
-        basePt.LegendText = "Current Baseline";
+        basePt.LegendText = "Baseline";
 
         if (vm.SelectedOptimizerSuggestion is { } sel)
         {
@@ -1005,7 +1132,7 @@ public partial class MainWindow : Window
             ring.LegendText = $"{sel.DeltaDpsDisplay} ({sel.CostDisplay})";
         }
 
-        plot.Legend.Alignment = Alignment.LowerRight;
+        ShowSingleBottomLegend(plot, ref _optLegendPanel);
         plot.Axes.AutoScale();
         var lim = plot.Axes.GetLimits();
         double padX = Math.Max(0.25, (lim.Right - lim.Left) * 0.10);

@@ -4,6 +4,8 @@
 
 No separate Path of Building installation, account login, or cloud API keys required.
 
+![PoE Drafter — Build Finder](docs/screenshot-build-finder.png)
+
 ## Download
 
 Grab the latest Windows Installer or Portable ZIP from **[Releases](https://github.com/poe-drafter/poe-drafter/releases/latest)**:

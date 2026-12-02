@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Economy;
 using PoESlotOptimizer.Core.Models;
 using PoESlotOptimizer.Core.PoB;
@@ -50,37 +51,6 @@ public sealed class SlotOptimizerEngine
         "Minion Damage", "Minion Life", "Minion Speed", "Feeding Frenzy", "Meat Shield",
         "Elemental Army", "Predator", "Summon Phantasm", "Lifetap", "Enhance", "Enlighten",
         "Increased Duration", "Less Duration", "Pinpoint", "Sacred Wisps", "Chance to Flee"
-    };
-
-    // Uniques with severe build-breaking downsides, self-damage, or random-mod PoB bait
-    private static readonly HashSet<string> ExcludedBaitUniques = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Death's Oath",                 // Deals 450 chaos DPS to player on kill
-        "Beacon of Madness",            // Stacking -30% all res / +100% dmg taken debuff
-        "Malachai's Loop",              // Shocks player & loses all Power Charges at max
-        "Replica Tukohama's Fortress",  // Forces Blood Magic (deletes all auras)
-        "Tukohama's Fortress",          // Forces Blood Magic (totem-only)
-        "Veil of the Night",            // Sets all elemental resistances to 0%
-        "Echoes of Creation",           // Heavy self physical damage per warcry
-        "Scold's Bridle",               // Heavy self physical damage on skill use
-        "Heartbound Loop",              // Self damage loop item
-        "Eye of Innocence",             // Self fire damage on ignite
-        "Gluttony",                     // Removes all armour/ES + self phys damage
-        "Doryani's Prototype",          // Requires dedicated -lightning res + mitigation conversion
-        "Forbidden Shako",              // Random lvl 15-35 support gem (cannot price generically)
-        "The Squire",                   // Requires specific 6-link+ weapon build-around
-        "Fleshcrafter",                 // Minion-only ES conversion (kills player at 50%+ chaos res)
-        "The Ivory Tower",              // Chaos damage taken from mana (low-life ES build-around)
-        "Replica Alberon's Warpath",    // Requires 1000+ Str stacking (deals no non-chaos)
-        "Unholy Accomplice",            // Requires specific niche setup / low liquidity
-        "Gruthkul's Pelt",              // Disables all spells, auras, curses, and guard skills
-        "Skin of the Lords",            // Random keystone & fixed corrupted socket colors
-        "Malachai's Simula",            // Forces Blood Magic (deletes all mana-reserved auras)
-        "The Winds of Fate",            // Caps crit at 50% and makes non-crits deal 0 damage
-        "The Utmost",                   // Corrupted 0-40% variable rolls (poe.ninja prices bricked 0% rolls, PoB rolls mid)
-        "Ventor's Gamble",              // Massive variable roll spread (unpriceable generically)
-        "Rathpith Globe",               // Sacrifices 10% max Life per spell cast (requires dedicated life-recovery build)
-        "Replica Nebulis",              // Requires -200% missing elemental resistances (0% bonus on normal capped builds)
     };
 
     // Skills whose PoB paper DPS assumes setup (2-button detonation, corpses, charges, or multi-stage overlap)
@@ -173,16 +143,53 @@ public sealed class SlotOptimizerEngine
 
     private async Task<PassiveTreeSolver> EnsureTreeSolverAsync(CancellationToken ct)
     {
-        if (_treeSolver is not null) return _treeSolver;
+        if (_treeSolver is not null)
+        {
+            if (_treeSolver.AlgebraicCategory is null && AlgebraicCategory is not null)
+                _treeSolver.AlgebraicCategory = AlgebraicCategory;
+            return _treeSolver;
+        }
         await _featureLock.WaitAsync(ct);
         try
         {
             if (_treeSolver is null)
             {
                 var treeData = await _pob.ExportTreeDataAsync(ct);
-                _treeSolver = new PassiveTreeSolver(treeData);
+                _treeSolver = new PassiveTreeSolver(treeData) { AlgebraicCategory = AlgebraicCategory };
             }
             return _treeSolver;
+        }
+        finally
+        {
+            _featureLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Shared PoE-agnostic algebraic category (ModDB Monoid + StatCouplingCategory) loaded once
+    /// from SQLite cache or PoB LuaJIT and shared across PassiveTreeSolver and ProducerConsumerGraph.
+    /// </summary>
+    public StatCouplingCategory? AlgebraicCategory { get; set; }
+
+    private async Task<StatCouplingCategory?> EnsureAlgebraicCategoryAsync(CancellationToken ct)
+    {
+        if (AlgebraicCategory is not null) return AlgebraicCategory;
+        await _featureLock.WaitAsync(ct);
+        try
+        {
+            if (AlgebraicCategory is not null) return AlgebraicCategory;
+            var universe = _cache?.TryLoadAlgebraicUniverse(_pob.CatalogCacheKey);
+            if (universe is null)
+            {
+                universe = await _pob.ExportAlgebraicUniverseAsync(ct);
+                _cache?.SaveAlgebraicUniverse(_pob.CatalogCacheKey, universe);
+            }
+            AlgebraicCategory = new StatCouplingCategory(universe);
+            return AlgebraicCategory;
+        }
+        catch
+        {
+            return null;
         }
         finally
         {
@@ -216,23 +223,27 @@ public sealed class SlotOptimizerEngine
         var runPosteriorSnapshot = Posterior.Snapshot(overrideMinObservations: 20);
         var perSkillResidualLog = new ConcurrentBag<(string SkillName, List<(string Key, double LogResid)> Obs)>();
 
-        // Export PoB's parsed ModList feature matrix + Passive Tree graph once (~0.5s)
+        // Export PoB's parsed ModList feature matrix + Algebraic Category + Passive Tree graph once
         progress?.Report((30, 1000, "Preparing Path of Building data..."));
         var features = await EnsureModFeaturesAsync(ct);
-        var factorGraph = settings.EnableFactorGraphCombos ? new ProducerConsumerGraph(catalog) : null;
+        var algCategory = await EnsureAlgebraicCategoryAsync(ct);
+        var factorGraph = settings.EnableFactorGraphCombos ? new ProducerConsumerGraph(catalog, algCategory) : null;
         PassiveTreeSolver? treeSolver = (settings.AutoSolvePassiveTree && !settings.HasImportedCharacter)
             ? await EnsureTreeSolverAsync(ct)
             : null;
 
         var candidateSkills = SelectCandidateSkills(catalog, settings);
         if (candidateSkills.Count == 0)
+        {
+            LastSkillError = $"0 candidate skills matched filter='{settings.SkillFilter}'";
             return new List<EvaluatedBuild>();
+        }
 
         bool requireLive = economy is not null && settings.RequireLivePrices;
         int minListings = settings.HideScarceItems ? Math.Max(3, settings.MinListingCount) : 3;
 
         var uniquesBySlot = catalog.Uniques
-            .Where(u => !ExcludedBaitUniques.Contains(u.Name))
+            .Where(u => !AlgebraicSolverAdapter.IsStructurallyHazardousUnique(u, algCategory))
             .Where(u => u.ReqStr <= MaxGenericAttributeReq && u.ReqDex <= MaxGenericAttributeReq && u.ReqInt <= MaxGenericAttributeReq)
             .Where(u => !requireLive || (u.HasLivePrice && u.ChaosPrice > 0 && u.ListingCount >= minListings))
             .GroupBy(u => u.Slot)
@@ -470,6 +481,12 @@ public sealed class SlotOptimizerEngine
             .ThenByDescending(b => b.DpsPerChaos)
             .ToList();
 
+        if (resultList.Count == 0 && !allBuilds.IsEmpty && string.IsNullOrEmpty(LastSkillError))
+        {
+            var first = allBuilds.First();
+            LastSkillError = $"All {allBuilds.Count} builds filtered (PoBDps<=1000): {first.SkillName} PoBDps={first.PoBDps:0} Uniques=[{first.UniquesSummary}] Supports=[{first.SupportsSummary}]";
+        }
+
         MarkParetoFrontier(resultList);
 
         // Deterministically merge fresh unconditional E-step PoB residuals into the shared Empirical-Bayes
@@ -698,7 +715,10 @@ public sealed class SlotOptimizerEngine
             profile = fetchedProfile;
 
             if (profile.BaseCombinedDps < 500 || profile.CompatibleSupports.Count == 0)
+            {
+                LastSkillError = $"{skill.Name} [{weaponCat}]: low/zero base profile (DPS={profile.BaseCombinedDps:0}, sups={profile.CompatibleSupports.Count})";
                 return (new List<EvaluatedBuild>(), null);
+            }
 
             // Build exact per-skill PoB factored 3-matrix domain using live EvalContextState (WeaponClass + Topology + Conditions + Bilinear Stats!)
             maxBudget = settings.UseMaxBudget ? Math.Max(20.0, settings.MaxBudgetChaos) : 100_000.0;
@@ -982,7 +1002,10 @@ public sealed class SlotOptimizerEngine
         Interlocked.Add(ref _stage1Ticks, System.Diagnostics.Stopwatch.GetTimestamp() - t1);
 
         if (finalists.Count == 0)
+        {
+            LastSkillError = $"{skill.Name} [{weaponCat}]: 0 finalists after Stage 1 (screened={screenedAll.Count})";
             return (new List<EvaluatedBuild>(), exportedStage1);
+        }
 
         // 3. STAGE 2 — Batched Exact PoB LuaJIT Multi-Basin + Weapon Topology Tournament (1 single Lua call per skill!)
         long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -1451,7 +1474,7 @@ public sealed class SlotOptimizerEngine
                     if (repEv.Success) _cache?.PutEval(repCacheKey, repEv);
                     Interlocked.Add(ref _stage2Calls, 1);
                 }
-                if (repEv.Success)
+                if (repEv.Success && (repEv.CombinedDps > 1.0 || winEval.CombinedDps <= 1.0))
                 {
                     winEval = repEv;
                     winEffDps = ComputeEffectiveDps(repEv, winner.EquippedUniquesBySlot.Values, settings, skill.Name, winner.SupportNames);
@@ -1528,8 +1551,12 @@ public sealed class SlotOptimizerEngine
                 var withoutDict = prunedUniques.Where(kv => kv.Key != slotKey).ToDictionary(kv => kv.Key, kv => kv.Value);
                 var withoutItems = withoutDict.Values.ToList();
                 double withoutEff = ComputeEffectiveDps(withoutEv, withoutItems, settings, skill.Name, winner.SupportNames);
-                double rawGainPct = withoutEv.CombinedDps > 1.0 ? (winEval.CombinedDps / withoutEv.CombinedDps - 1.0) * 100.0 : 0.0;
-                double effGainPct = withoutEff > 1.0 ? (winEffDps / withoutEff - 1.0) * 100.0 : 0.0;
+                double rawGainPct = withoutEv.CombinedDps > 1.0
+                    ? (winEval.CombinedDps / withoutEv.CombinedDps - 1.0) * 100.0
+                    : (winEval.CombinedDps > 1.0 ? 999.0 : 0.0);
+                double effGainPct = withoutEff > 1.0
+                    ? (winEffDps / withoutEff - 1.0) * 100.0
+                    : (winEffDps > 1.0 ? 999.0 : 0.0);
                 double ehpGainPct = withoutEv.EffectiveHealthPool > 1.0 && winEval.EffectiveHealthPool > 0
                     ? (winEval.EffectiveHealthPool / withoutEv.EffectiveHealthPool - 1.0) * 100.0
                     : 0.0;
@@ -1550,7 +1577,9 @@ public sealed class SlotOptimizerEngine
                     }
                 }
 
-                if (!pinnedUniquesBySlot.ContainsKey(slotKey) && (effGainPct < 0.5 || rawGainPct < 0.5))
+                if (!pinnedUniquesBySlot.ContainsKey(slotKey)
+                    && withoutEv.CombinedDps > 1000.0
+                    && (effGainPct < 0.5 || rawGainPct < 0.5))
                     deadSlots.Add((slotKey, withoutEff, withoutEv));
             }
 
@@ -1565,6 +1594,7 @@ public sealed class SlotOptimizerEngine
             }
             else
             {
+                var backupUniques = new Dictionary<string, UniqueItemInfo>(prunedUniques);
                 foreach (var d in deadSlots) prunedUniques.Remove(d.Slot);
                 string ck = EvalCacheRepository.ComputeEvalKey(targetHash, skill.Name, winner.SupportNames, prunedUniques.ToDictionary(kv => kv.Key, kv => kv.Value.Name), weaponCat, winMainSlot, null, solvedTreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
                 PoBEvalResult? cleanEv = null;
@@ -1592,10 +1622,22 @@ public sealed class SlotOptimizerEngine
                     if (cleanEv is not null && cleanEv.Success) _cache?.PutEval(ck, cleanEv);
                     Interlocked.Add(ref _stage2Calls, 1);
                 }
-                if (cleanEv is not null && cleanEv.Success)
+                if (cleanEv is not null && cleanEv.Success && cleanEv.CombinedDps > 1000.0)
                 {
-                    winEval = cleanEv;
-                    winEffDps = ComputeEffectiveDps(cleanEv, prunedUniques.Values, settings, skill.Name);
+                    double cleanEff = ComputeEffectiveDps(cleanEv, prunedUniques.Values, settings, skill.Name, winner.SupportNames);
+                    if (cleanEff >= winEffDps * 0.985)
+                    {
+                        winEval = cleanEv;
+                        winEffDps = cleanEff;
+                    }
+                    else
+                    {
+                        prunedUniques = backupUniques;
+                    }
+                }
+                else
+                {
+                    prunedUniques = backupUniques;
                 }
             }
 
@@ -2495,9 +2537,9 @@ public sealed class SlotOptimizerEngine
                     if (repEv.Success) _cache?.PutEval(repCacheKey2, repEv);
                     Interlocked.Add(ref _stage2Calls, 1);
                 }
-                solvedTreeSpec = repairedTree;
-                if (repEv.Success)
+                if (repEv.Success && (repEv.CombinedDps > 1.0 || winEval.CombinedDps <= 1.0))
                 {
+                    solvedTreeSpec = repairedTree;
                     winEval = repEv;
                     winEffDps = ComputeEffectiveDps(repEv, prunedUniques.Values, settings, skill.Name, winner.SupportNames);
                 }

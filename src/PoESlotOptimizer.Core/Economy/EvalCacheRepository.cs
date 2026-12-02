@@ -309,6 +309,48 @@ public sealed class EvalCacheRepository
         }
     }
 
+    public Algebra.AlgebraicUniverse? TryLoadAlgebraicUniverse(string cacheKey)
+    {
+        if (string.IsNullOrWhiteSpace(cacheKey)) return null;
+        try
+        {
+            using var conn = new SqliteConnection(_connectionString);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT payload_json FROM catalog_cache WHERE cache_key = $k";
+            cmd.Parameters.AddWithValue("$k", "alg_v1|" + cacheKey);
+            var raw = cmd.ExecuteScalar() as string;
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            var u = JsonSerializer.Deserialize<Algebra.AlgebraicUniverse>(raw);
+            return u is { Success: true, Entities.Count: > 500 } ? u : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void SaveAlgebraicUniverse(string cacheKey, Algebra.AlgebraicUniverse universe)
+    {
+        if (string.IsNullOrWhiteSpace(cacheKey) || universe.Entities.Count == 0) return;
+        try
+        {
+            string json = JsonSerializer.Serialize(universe);
+            lock (_writeLock)
+            {
+                using var conn = new SqliteConnection(_connectionString);
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "INSERT OR REPLACE INTO catalog_cache (cache_key, payload_json, updated_utc) VALUES ($k, $j, $t)";
+                cmd.Parameters.AddWithValue("$k", "alg_v1|" + cacheKey);
+                cmd.Parameters.AddWithValue("$j", json);
+                cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
+                cmd.ExecuteNonQuery();
+            }
+        }
+        catch { }
+    }
+
     public void SaveCatalog(string cacheKey, PoBCatalog catalog)
     {
         if (string.IsNullOrWhiteSpace(cacheKey) || catalog.ActiveSkills.Count == 0) return;

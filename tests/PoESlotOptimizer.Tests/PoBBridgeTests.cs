@@ -93,7 +93,7 @@ public class PoBBridgeTests
         });
         optSw.Stop();
 
-        Assert.NotEmpty(builds);
+        Assert.True(builds.Count > 0, $"Expected non-empty Cyclone builds; LastSkillError={engine.LastSkillError}");
         Assert.Contains(builds, b => b.IsParetoOptimal);
         foreach (var b in builds.OrderBy(x => x.TotalCostChaos))
         {
@@ -158,7 +158,7 @@ public class PoBBridgeTests
             RequireLivePrices = true
         });
 
-        Assert.NotEmpty(builds);
+        Assert.True(builds.Count > 0, $"Expected non-empty builds; LastSkillError={engine.LastSkillError}");
         string[] bannedSupports =
         [
             "Cast when Stunned", "Greater Spell Echo", "Sacrifice",
@@ -588,7 +588,7 @@ public class PoBBridgeTests
         {
             _output.WriteLine($"{b.SkillName,-26} | {b.AscendancyDisplay,-14} | PoB={b.PoBDps,10:N0} | Adj={b.EffectiveDps,10:N0} | EHP={b.EhpCompact,6} | Mana={b.ManaUnreserved,4:0}/{b.ManaCost,2:0} ({b.SustainUptimePct,3:0}%) | {b.PlaystyleBadge} | Res={b.MinEleRes,3:0}% | {b.StatusBadge,-18} | Auras=[{(b.SolvedTree is not null ? string.Join(",", b.SolvedTree.AuraGemNames) : "")}] | U=[{b.UniquesSummary}] | L=[{b.LinksDisplay}]");
         }
-        Assert.NotEmpty(builds);
+        Assert.True(builds.Count > 0, $"Expected non-empty builds; LastSkillError={engine.LastSkillError}");
 
         // 1. Variable-roll / self-sacrifice bait uniques MUST NOT be recommended & real tree + hard CSP constraints MUST hold!
         string[] bannedBaits = ["The Utmost", "Ventor's Gamble", "Rathpith Globe"];

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Models;
 using PoESlotOptimizer.Core.PoB;
 
@@ -26,21 +27,13 @@ public sealed class BuildOptimizerEngine
     private Dictionary<int, (string MasteryName, string Description)>? _masteryEffectLookup;
     private readonly SemaphoreSlim _initLock = new(1, 1);
 
-    private static readonly HashSet<string> ExcludedBaitUniques = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "Death's Oath", "Beacon of Madness", "Malachai's Loop", "Replica Tukohama's Fortress",
-        "Tukohama's Fortress", "Veil of the Night", "Echoes of Creation", "Scold's Bridle",
-        "Heartbound Loop", "Eye of Innocence", "Gluttony", "Doryani's Prototype",
-        "Forbidden Shako", "The Squire", "Fleshcrafter", "The Ivory Tower",
-        "Replica Alberon's Warpath", "Unholy Accomplice", "Gruthkul's Pelt", "Skin of the Lords",
-        "Malachai's Simula", "The Winds of Fate", "The Utmost", "Ventor's Gamble",
-        "Rathpith Globe", "Replica Nebulis"
-    };
+    public StatCouplingCategory? AlgebraicCategory { get; set; }
 
-    public BuildOptimizerEngine(PoBWorkerPool pobPool, SurrogatePosterior? sharedPosterior = null)
+    public BuildOptimizerEngine(PoBWorkerPool pobPool, SurrogatePosterior? sharedPosterior = null, StatCouplingCategory? algebraicCategory = null)
     {
         _pob = pobPool;
         _posterior = sharedPosterior;
+        AlgebraicCategory = algebraicCategory;
     }
 
     private async Task EnsureMatricesAsync(CancellationToken ct)
@@ -516,6 +509,23 @@ public sealed class BuildOptimizerEngine
             var curEqNames = character.EquippedItems.ToDictionary(e => e.Slot, e => e.Name, StringComparer.OrdinalIgnoreCase);
             int minList = options.HideScarceItems ? Math.Max(3, options.MinListingCount) : 0;
 
+            // Live PoB Local Sensitivity Jacobian + Categorical Bridge Extraction (zero hardcoded item names!)
+            // Surfaces hidden PerStat / PercentStat / Multiplier unique synergies that fixed-struct screeners miss.
+            SensitivityJacobian? liveJacobian = null;
+            HashSet<string>? activeBridges = null;
+            if (AlgebraicCategory is not null)
+            {
+                try
+                {
+                    liveJacobian = await _pob.CalcSensitivityAsync(useCurrentBuild: true, ct: ct);
+                    activeBridges = AlgebraicSolverAdapter.ExtractActiveBridgeObjects(
+                        AlgebraicCategory,
+                        liveJacobian,
+                        character.EquippedItems.Where(e => e.Rarity.Equals("UNIQUE", StringComparison.OrdinalIgnoreCase)).Select(e => e.Name));
+                }
+                catch { /* Non-fatal: matrix screener still runs cleanly */ }
+            }
+
             var topPerSlot = new Dictionary<string, List<UniqueItemInfo>>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var slotName in unlockedGearSlots)
@@ -526,13 +536,16 @@ public sealed class BuildOptimizerEngine
 
                 string currentlyEquipped = curEqNames.GetValueOrDefault(slotName, "");
 
-                var candidatesInSlot = catalog.Uniques
+                var legalInSlot = catalog.Uniques
                     .Where(u => u.Slot == querySlot)
-                    .Where(u => !ExcludedBaitUniques.Contains(u.Name))
+                    .Where(u => !AlgebraicSolverAdapter.IsStructurallyHazardousUnique(u, AlgebraicCategory))
                     .Where(u => !u.Name.Equals(currentlyEquipped, StringComparison.OrdinalIgnoreCase))
                     .Where(u => u.ChaosPrice <= maxBudget)
                     .Where(u => minList <= 0 || u.ListingCount >= minList || !u.HasLivePrice)
                     .Where(u => IsUniqueCompatibleWithCharacterSlot(u, slotName, skill, character))
+                    .ToList();
+
+                var candidatesInSlot = legalInSlot
                     .Select(u =>
                     {
                         var uv = domain.GetUniqueVecForSocketSlot(u.Name, slotName == character.MainSkillSlot ? slotName : null);
@@ -546,6 +559,29 @@ public sealed class BuildOptimizerEngine
                     .Take(5)
                     .Select(x => x.Item)
                     .ToList();
+
+                // Fuse top PoE-agnostic Algebraic Jacobian + 2-hop StatCouplingCategory candidates (up to 2 extra per slot!)
+                if (AlgebraicCategory is not null && liveJacobian is not null)
+                {
+                    var pickedSet = new HashSet<string>(candidatesInSlot.Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
+                    var algebraicTop = legalInSlot
+                        .Where(u => !pickedSet.Contains(u.Name))
+                        .Select(u =>
+                        {
+                            var ent = AlgebraicCategory.Universe.FindEntity("UniqueItem", u.Name);
+                            double s = ent is not null
+                                ? AlgebraicSolverAdapter.ScoreCandidateByAlgebra(
+                                    ent, AlgebraicCategory, liveJacobian, activeBridges,
+                                    profile.SkillModFlags, profile.SkillKeywordFlags)
+                                : 0.0;
+                            return (Item: u, Score: s);
+                        })
+                        .Where(x => x.Score > 0.03)
+                        .OrderByDescending(x => x.Score)
+                        .Take(2)
+                        .Select(x => x.Item);
+                    candidatesInSlot.AddRange(algebraicTop);
+                }
 
                 topPerSlot[slotName] = candidatesInSlot;
 

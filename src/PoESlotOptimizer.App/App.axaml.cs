@@ -18,14 +18,24 @@ public partial class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         var prefs = UiPreferences.Load();
-        ApplyThemeVariant(prefs.ThemeMode);
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            var screenshotOpts = ScreenshotCaptureOptions.TryParse(desktop.Args);
+            ApplyThemeVariant(screenshotOpts?.ThemeMode ?? prefs.ThemeMode);
+
             var vm = new MainViewModel(prefs: prefs);
-            var win = new MainWindow { DataContext = vm };
+            var win = new MainWindow
+            {
+                DataContext = vm,
+                ScreenshotOptions = screenshotOpts
+            };
             desktop.MainWindow = win;
             desktop.ShutdownRequested += (_, _) => vm.Dispose();
+        }
+        else
+        {
+            ApplyThemeVariant(prefs.ThemeMode);
         }
 
         base.OnFrameworkInitializationCompleted();

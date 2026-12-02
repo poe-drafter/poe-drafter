@@ -978,6 +978,11 @@ local function handleCatalog()
                     if st[SkillType.Lightning] then table.insert(tagList, "Lightning") end
                     if st[SkillType.Chaos] then table.insert(tagList, "Chaos") end
                     if st[SkillType.Channel] then table.insert(tagList, "Channel") end
+                    if st[SkillType.Brand] then table.insert(tagList, "Brand") end
+                    if st[SkillType.Slam] then table.insert(tagList, "Slam") end
+                    if st[SkillType.DestroysCorpse] then table.insert(tagList, "DestroysCorpse") end
+                    if st[SkillType.Triggerable] then table.insert(tagList, "Triggerable") end
+                    if st[SkillType.DisallowTriggerSupports] or st[SkillType.InbuiltTrigger] then table.insert(tagList, "NoTrigger") end
                     if isRetal then table.insert(tagList, "Retaliation") end
 
                     table.insert(activeSkills, {
@@ -5094,6 +5099,632 @@ local function handleAuditModCoverage()
     }
 end
 
+-- =============================================================================
+-- PO-AGNOSTIC ALGEBRAIC IR EXPORTER + IN-PROCESS LOCAL JACOBIAN ORACLE
+-- Exports PoB's raw parsed ModList entries, SkillType bitmasks, and native
+-- ModEldritch / WatchersEye pools without lossy fixed-struct flattening.
+-- =============================================================================
+local function resolveModLineMidpoint(line)
+    if type(line) ~= "string" then return "" end
+    -- Replace "(min-max)" ranges with exact midpoint value (integer when bounds are integers)
+    return (line:gsub("%((%-?%d+%.?%d*)%-(%-?%d+%.?%d*)%)", function(a, b)
+        local na, nb = tonumber(a), tonumber(b)
+        if not na or not nb then return a end
+        local mid = (na + nb) * 0.5
+        if a:find("%.") or b:find("%.") then
+            return string.format("%.2f", mid):gsub("%.?0+$", "")
+        end
+        return tostring(math.floor(mid + 0.5))
+    end))
+end
+
+local function handleExportAlgebraicIR()
+    local calcs = build.calcsTab.calcs
+    local statList, statMap = {}, {}
+    local tagList, tagMap = {}, {}
+
+    local function internStat(s)
+        if type(s) ~= "string" or s == "" then return -1 end
+        local id = statMap[s]
+        if not id then
+            id = #statList
+            statList[id + 1] = s
+            statMap[s] = id
+        end
+        return id
+    end
+
+    local function internTag(s)
+        if type(s) ~= "string" or s == "" then return -1 end
+        local id = tagMap[s]
+        if not id then
+            id = #tagList
+            tagList[id + 1] = s
+            tagMap[s] = id
+        end
+        return id
+    end
+
+    local OP_MAP = {
+        BASE = 0, INC = 1, MORE = 2, FLAG = 3,
+        OVERRIDE = 4, MIN = 5, MAX = 6, LIST = 7
+    }
+
+    local function extractAtomsFromModList(ml)
+        local atoms = {}
+        if type(ml) ~= "table" then return atoms end
+        for i = 1, #ml do
+            local mod = ml[i]
+            if type(mod) == "table" and type(mod.name) == "string" and mod.name ~= "" then
+                local op = OP_MAP[mod.type or ""]
+                if op ~= nil then
+                    local val = 0
+                    if op == 3 then -- FLAG
+                        val = (mod.value == false) and 0 or 1
+                    elseif type(mod.value) == "number" then
+                        val = mod.value
+                    elseif type(mod.value) == "table" and type(mod.value.mod) == "table" then
+                        -- Nested LIST mod (e.g., ExtraSupport, SkillData, GrantedSkill)
+                        local inner = mod.value.mod
+                        if type(inner.name) == "string" and type(inner.value) == "number" then
+                            val = inner.value
+                        end
+                    end
+
+                    -- Preserve primary coupling tag (PerStat / Multiplier / Condition / StatThreshold / Limit)
+                    -- plus automatic generic detection of PoB ConvertTo / GainAs / TakenAs morphisms
+                    local cKind = 0
+                    local srcTag = ""
+                    local divisor = 1
+                    local negated = false
+
+                    for ti = 1, #mod do
+                        local t = mod[ti]
+                        if type(t) == "table" and type(t.type) == "string" then
+                            local tt = t.type
+                            if (tt == "PerStat" or tt == "PercentStat") and type(t.stat) == "string" then
+                                cKind = 1
+                                srcTag = t.stat
+                                divisor = tonumber(t.div) or (tt == "PercentStat" and 100 or 1)
+                                if tt == "PercentStat" and tonumber(t.percent) then
+                                    val = (val == 0 and 1 or val) * tonumber(t.percent)
+                                end
+                                break
+                            elseif tt == "Multiplier" then
+                                cKind = 2
+                                srcTag = type(t.var) == "string" and t.var
+                                    or (type(t.varList) == "table" and tostring(t.varList[1] or "") or "")
+                                divisor = tonumber(t.div) or 1
+                                break
+                            elseif tt == "Condition" or tt == "ActorCondition" then
+                                cKind = 3
+                                srcTag = type(t.var) == "string" and t.var
+                                    or (type(t.varList) == "table" and tostring(t.varList[1] or "") or "")
+                                negated = (t.neg == true)
+                            elseif tt == "StatThreshold" and type(t.stat) == "string" then
+                                cKind = 4
+                                srcTag = t.stat
+                                divisor = tonumber(t.threshold) or 1
+                                negated = (t.upper == true)
+                            elseif tt == "Limit" and type(t.limitVar) == "string" then
+                                if cKind == 0 then
+                                    cKind = 7
+                                    srcTag = t.limitVar
+                                end
+                            end
+                        end
+                    end
+
+                    -- Generic PoB morphism patterns (zero entity names): ConvertTo / GainAs / TakenAs
+                    if cKind == 0 then
+                        local fromA, toB = mod.name:match("^([A-Za-z]+)DamageConvertTo([A-Za-z]+)$")
+                        if fromA and toB then
+                            cKind = 5
+                            srcTag = fromA .. "->" .. toB
+                        else
+                            fromA, toB = mod.name:match("^([A-Za-z]+)DamageGainAs([A-Za-z]+)$")
+                            if fromA and toB then
+                                cKind = 6
+                                srcTag = fromA .. "->" .. toB
+                            else
+                                fromA, toB = mod.name:match("^([A-Za-z]+)DamageTakenAs([A-Za-z]+)$")
+                                if fromA and toB then
+                                    cKind = 6
+                                    srcTag = "Taken:" .. fromA .. "->" .. toB
+                                end
+                            end
+                        end
+                    end
+
+                    -- Sanitize non-finite Lua numbers (math.huge / NaN) so dkjson never emits null for numeric fields
+                    if type(val) ~= "number" or val ~= val or val == math.huge or val == -math.huge then val = 0 end
+                    if type(divisor) ~= "number" or divisor ~= divisor or divisor == math.huge or divisor == -math.huge or divisor == 0 then divisor = 1 end
+
+                    -- Skip zero-value non-FLAG/non-LIST noise
+                    if op == 3 or op == 4 or op == 7 or val ~= 0 then
+                        -- Extract LIST sub-tag if useful (e.g. skillId or support name)
+                        if op == 7 and srcTag == "" and type(mod.value) == "table" then
+                            local hint = mod.value.skillName or mod.value.skillId or mod.value.name or mod.value.key
+                            if type(hint) == "string" then srcTag = hint end
+                        end
+                        table.insert(atoms, {
+                            S = internStat(mod.name),
+                            O = op,
+                            V = val,
+                            F = toU32(mod.flags or 0),
+                            K = toU32(mod.keywordFlags or 0),
+                            C = cKind,
+                            T = internTag(srcTag),
+                            D = divisor,
+                            N = negated
+                        })
+                    end
+                end
+            end
+        end
+        return atoms
+    end
+
+    local function parseLineToAtoms(line)
+        if not modLib or not modLib.parseMod then return {} end
+        local ok, ml = pcall(modLib.parseMod, line)
+        if not ok or type(ml) ~= "table" then return {} end
+        return extractAtomsFromModList(ml)
+    end
+
+    local function collectSkillTypeIds(tbl)
+        local arr = {}
+        if type(tbl) ~= "table" then return arr end
+        -- Distinguish array-form ({ SkillType.Spell, SkillType.OR, ... }) from map-form ({ [SkillType.Attack] = true })
+        -- NOTE: In Lua, #{ [1] = true } == 1, so check type(tbl[1]) == "number"!
+        if type(tbl[1]) == "number" then
+            for i = 1, #tbl do
+                if type(tbl[i]) == "number" then table.insert(arr, tbl[i]) end
+            end
+        else
+            for k, v in pairs(tbl) do
+                if type(k) == "number" and v == true then table.insert(arr, k) end
+            end
+            table.sort(arr)
+        end
+        return arr
+    end
+
+    local skillTypeNames = {}
+    if SkillType then
+        for name, id in pairs(SkillType) do
+            if type(id) == "number" and type(name) == "string" then
+                skillTypeNames[tostring(id)] = name
+            end
+        end
+    end
+
+    local entities = {}
+
+    -- 1. All PoB Gems (Active, Support, Aura, Utility — strictly from data.gems + SkillTypes)
+    local seenGem = {}
+    for gemId, gem in pairs(data.gems or {}) do
+        local ge = gem.grantedEffect
+        if ge and gem.name and not gem.name:find("^Vaal ") and not seenGem[gem.name] then
+            seenGem[gem.name] = true
+            local st = ge.skillTypes or {}
+            local kind
+            if ge.support then
+                local ge2 = gem.secondaryGrantedEffect
+                if isDisallowedSupportGem(gem, ge) then
+                    -- Preserve unary & binary trigger/proxy/automation supports (including CoC / CwC secondaryGrantedEffect!)
+                    -- as TransformSupport so C_PoB discovers all execution graphs purely from SkillTypes
+                    local hasAddTypes = (type(ge.addSkillTypes) == "table" and next(ge.addSkillTypes) ~= nil)
+                        or (type(ge2) == "table" and type(ge2.addSkillTypes) == "table" and next(ge2.addSkillTypes) ~= nil)
+                    kind = hasAddTypes and "TransformSupport" or nil
+                else
+                    kind = "SupportGem"
+                end
+            elseif st[SkillType.Aura] == true and not (st[SkillType.Damage] == true or st[SkillType.Attack] == true or st[SkillType.DamageOverTime] == true) then
+                kind = "AuraGem"
+            elseif (st[SkillType.Attack] == true or st[SkillType.Spell] == true)
+                and (st[SkillType.Damage] == true or st[SkillType.Attack] == true or st[SkillType.DamageOverTime] == true or st[SkillType.CausesBurning] == true)
+                and not (st[SkillType.Curse] == true or st[SkillType.AppliesCurse] == true or st[SkillType.Guard] == true or st[SkillType.Warcry] == true or (st[SkillType.Travel] == true and not st[SkillType.Damage])) then
+                kind = "ActiveSkill"
+            else
+                kind = "UtilityGem"
+            end
+
+            if kind then
+                local ml = new("ModList"):ModList()
+                local useLvl = math.min(20, gem.naturalMaxLevel or 20)
+                local ok = pcall(function()
+                    calcs.mergeSkillInstanceMods(nil, ml, {
+                        grantedEffect = ge,
+                        level = useLvl,
+                        quality = 20,
+                        qualityId = "Default"
+                    })
+                end)
+                local weps = {}
+                if ge.weaponTypes then
+                    for wn, allow in pairs(ge.weaponTypes) do
+                        if allow then table.insert(weps, wn) end
+                    end
+                    table.sort(weps)
+                end
+                local ge2 = gem.secondaryGrantedEffect
+                local usePayloadGe = (kind == "TransformSupport" and type(ge2) == "table" and type(ge2.addSkillTypes) == "table" and next(ge2.addSkillTypes) ~= nil)
+                table.insert(entities, {
+                    Id = gemId,
+                    Name = gem.name,
+                    Kind = kind,
+                    SubKind = usePayloadGe and "BinaryTrigger" or (ge.plusVersionOf or ""),
+                    Slot = "",
+                    Group = (ge.color == 1 and "Str") or (ge.color == 2 and "Dex") or (ge.color == 3 and "Int") or "",
+                    Tier = 0,
+                    NodeId = 0,
+                    RawLine = "",
+                    WeaponTypes = weps,
+                    -- For BinaryTrigger supports (e.g. CoC / CwC), SkillTypes carries the Driver skill requirement (Attack / Channel)
+                    SkillTypes = usePayloadGe and collectSkillTypeIds(ge.requireSkillTypes) or collectSkillTypeIds(ge.skillTypes),
+                    RequireSkillTypes = collectSkillTypeIds(usePayloadGe and ge2.requireSkillTypes or ge.requireSkillTypes),
+                    ExcludeSkillTypes = collectSkillTypeIds(usePayloadGe and ge2.excludeSkillTypes or ge.excludeSkillTypes),
+                    AddSkillTypes = collectSkillTypeIds(usePayloadGe and ge2.addSkillTypes or ge.addSkillTypes),
+                    Atoms = ok and extractAtomsFromModList(ml) or {}
+                })
+            end
+        end
+    end
+
+    -- 2. All PoB Equippable Uniques (raw parsed ModList from PoB Item constructor)
+    local seenUni = {}
+    for category, list in pairs(data.uniques or {}) do
+        if type(list) == "table" and category ~= "flask" and category ~= "jewel" and category ~= "tincture" and category ~= "graft" and category ~= "fishing" then
+            for _, raw in ipairs(list) do
+                if type(raw) == "string" then
+                    local item = getOrCreateItem("Rarity: UNIQUE\n" .. raw)
+                    if item and item.title and item.base and not seenUni[item.title] then
+                        local slotName, _, itemClass = mapBaseTypeToSlot(item.baseName, item.base)
+                        if slotName then
+                            seenUni[item.title] = true
+                            local srcMods = item.modList or (item.slotModList and item.slotModList[1])
+                            local atoms = extractAtomsFromModList(srcMods)
+                            if item.slotModList and item.slotModList[1] and item.slotModList[1] ~= srcMods then
+                                local extra = extractAtomsFromModList(item.slotModList[1])
+                                for _, a in ipairs(extra) do table.insert(atoms, a) end
+                            end
+                            table.insert(entities, {
+                                Id = "unique:" .. item.title,
+                                Name = item.title,
+                                Kind = "UniqueItem",
+                                SubKind = itemClass or "",
+                                Slot = slotName,
+                                Group = category,
+                                Tier = 0,
+                                NodeId = 0,
+                                RawLine = "",
+                                WeaponTypes = {},
+                                SkillTypes = {},
+                                RequireSkillTypes = {},
+                                ExcludeSkillTypes = {},
+                                AddSkillTypes = {},
+                                Atoms = atoms
+                            })
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. Passive Tree Nodes (Keystones, Ascendancy Notables, Regular Notables) + Mastery Effects
+    local spec = build and build.spec
+    local tree = spec and spec.tree
+    if tree and tree.nodes then
+        local seenMastery = {}
+        for _, node in pairs(tree.nodes) do
+            if type(node) == "table" and node.id and node.name then
+                local isAsc = (node.ascendancyName ~= nil and node.ascendancyName ~= "")
+                local nType = node.type
+                if nType == "Keystone" or (nType == "Notable" and isAsc) or nType == "Notable" then
+                    local atoms = extractAtomsFromModList(node.modList)
+                    if #atoms > 0 or nType == "Keystone" then
+                        table.insert(entities, {
+                            Id = "node:" .. tostring(node.id),
+                            Name = node.name,
+                            Kind = nType == "Keystone" and "Keystone" or (isAsc and "AscendancyNode" or "PassiveNode"),
+                            SubKind = nType,
+                            Slot = "",
+                            Group = node.ascendancyName or "",
+                            Tier = 0,
+                            NodeId = tonumber(node.id) or 0,
+                            RawLine = node.sd and table.concat(node.sd, " | ") or "",
+                            WeaponTypes = {},
+                            SkillTypes = {},
+                            RequireSkillTypes = {},
+                            ExcludeSkillTypes = {},
+                            AddSkillTypes = {},
+                            Atoms = atoms
+                        })
+                    end
+                elseif nType == "Mastery" and type(node.masteryEffects) == "table" then
+                    for _, eff in ipairs(node.masteryEffects) do
+                        local eid = tonumber(eff.effect) or 0
+                        if eid > 0 and not seenMastery[eid] then
+                            seenMastery[eid] = true
+                            local desc = eff.stats and table.concat(eff.stats, "; ") or ""
+                            local atoms = {}
+                            if eff.stats then
+                                for _, stLine in ipairs(eff.stats) do
+                                    local aList = parseLineToAtoms(stLine)
+                                    for _, a in ipairs(aList) do table.insert(atoms, a) end
+                                end
+                            end
+                            if #atoms > 0 then
+                                table.insert(entities, {
+                                    Id = "mastery:" .. tostring(eid),
+                                    Name = desc,
+                                    Kind = "MasteryEffect",
+                                    SubKind = node.name or "",
+                                    Slot = "",
+                                    Group = node.name or "",
+                                    Tier = 0,
+                                    NodeId = eid,
+                                    RawLine = desc,
+                                    WeaponTypes = {},
+                                    SkillTypes = {},
+                                    RequireSkillTypes = {},
+                                    ExcludeSkillTypes = {},
+                                    AddSkillTypes = {},
+                                    Atoms = atoms
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 4. Native PoB Eldritch Implicits (ModEldritch.lua) — Tier 3 & Tier 4 legal armour slots, ZERO hardcoded strings!
+    local ELDRITCH_SLOT_MAP = {
+        body_armour = "Body Armour",
+        helmet = "Helmet",
+        gloves = "Gloves",
+        boots = "Boots"
+    }
+    if data.itemMods and type(data.itemMods.Eldritch) == "table" then
+        for modId, modDef in pairs(data.itemMods.Eldritch) do
+            if type(modDef) == "table" and (modDef.type == "Exarch" or modDef.type == "Eater") and type(modDef[1]) == "string" then
+                -- Extract numeric tier suffix (1..6 where 3 = Grand/Mid, 4 = Exceptional/High attainable without Orb of Conflict)
+                local tierNum = tonumber(tostring(modId):match("(%d+)$")) or 0
+                if tierNum == 3 or tierNum == 4 then
+                    -- Skip Presence-conditional variants so we never pad conditional Pinnacle/Unique Presence boss numbers unfairly unless unconditional
+                    local rawLine = resolveModLineMidpoint(modDef[1])
+                    local isPresence = rawLine:find("in your Presence", 1, true) ~= nil
+                    if not isPresence and type(modDef.weightKey) == "table" and type(modDef.weightVal) == "table" then
+                        local atoms = parseLineToAtoms(rawLine)
+                        if #atoms > 0 then
+                            for idx = 1, #modDef.weightKey do
+                                local wk = modDef.weightKey[idx]
+                                local wv = tonumber(modDef.weightVal[idx]) or 0
+                                local mappedSlot = ELDRITCH_SLOT_MAP[wk]
+                                if mappedSlot and wv > 0 then
+                                    table.insert(entities, {
+                                        Id = "eldritch:" .. tostring(modId) .. ":" .. mappedSlot,
+                                        Name = tostring(modId),
+                                        Kind = "EldritchImplicit",
+                                        SubKind = modDef.type, -- "Exarch" or "Eater"
+                                        Slot = mappedSlot,
+                                        Group = modDef.group or "",
+                                        Tier = tierNum,
+                                        NodeId = 0,
+                                        RawLine = rawLine,
+                                        WeaponTypes = {},
+                                        SkillTypes = {},
+                                        RequireSkillTypes = {},
+                                        ExcludeSkillTypes = {},
+                                        AddSkillTypes = {},
+                                        Atoms = atoms
+                                    })
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 5. Native PoB Watcher's Eye Mods (WatchersEye.lua) — ZERO hardcoded mod strings or aura names!
+    if data.itemMods and type(data.itemMods.WatchersEye) == "table" then
+        for modId, modDef in pairs(data.itemMods.WatchersEye) do
+            if type(modDef) == "table" and type(modDef[1]) == "string" then
+                local rawLine = resolveModLineMidpoint(modDef[1])
+                local atoms = parseLineToAtoms(rawLine)
+                if #atoms > 0 then
+                    -- Extract the required Aura directly from the parsed mod's Condition tag (e.g., AffectedByHatred)
+                    local reqAura = ""
+                    for _, a in ipairs(atoms) do
+                        if a.C == 3 and a.T >= 0 then
+                            local tStr = tagList[a.T + 1] or ""
+                            local auraTag = tStr:match("^AffectedBy(.+)$")
+                            if auraTag then reqAura = auraTag; break end
+                        end
+                    end
+                    table.insert(entities, {
+                        Id = "weye:" .. tostring(modId),
+                        Name = tostring(modId),
+                        Kind = "WatchersEyeMod",
+                        SubKind = reqAura,
+                        Slot = "Jewel",
+                        Group = modDef.group or "",
+                        Tier = 0,
+                        NodeId = 0,
+                        RawLine = rawLine,
+                        WeaponTypes = {},
+                        SkillTypes = {},
+                        RequireSkillTypes = {},
+                        ExcludeSkillTypes = {},
+                        AddSkillTypes = {},
+                        Atoms = atoms
+                    })
+                end
+            end
+        end
+    end
+
+    return {
+        Success = true,
+        StatTable = statList,
+        TagTable = tagList,
+        SkillTypeNames = skillTypeNames,
+        Entities = entities
+    }
+end
+
+-- Fast In-Process Local Jacobian Oracle: computes exact d(log FullDPS)/dm, d(log eHP)/dm,
+-- and d(log MaxHit)/dm across PoB's core ModDB stat basis in ~5-10 ms inside LuaJIT!
+local SENSITIVITY_PROBES = {
+    -- Key, ModName, ModType, StepDelta, Flags, KeywordFlags
+    { "Damage:INC", "Damage", "INC", 25, 0, 0 },
+    { "PhysicalDamage:INC", "PhysicalDamage", "INC", 25, 0, 0 },
+    { "FireDamage:INC", "FireDamage", "INC", 25, 0, 0 },
+    { "ColdDamage:INC", "ColdDamage", "INC", 25, 0, 0 },
+    { "LightningDamage:INC", "LightningDamage", "INC", 25, 0, 0 },
+    { "ChaosDamage:INC", "ChaosDamage", "INC", 25, 0, 0 },
+    { "ElementalDamage:INC", "ElementalDamage", "INC", 25, 0, 0 },
+    { "SpellDamage:INC", "Damage", "INC", 25, ModFlag.Spell, 0 },
+    { "AttackDamage:INC", "Damage", "INC", 25, ModFlag.Attack, 0 },
+    { "DotDamage:INC", "Damage", "INC", 25, ModFlag.Dot, 0 },
+    { "Speed:INC", "Speed", "INC", 15, 0, 0 },
+    { "CritChance:INC", "CritChance", "INC", 50, 0, 0 },
+    { "CritChance:BASE", "CritChance", "BASE", 1.5, 0, 0 },
+    { "CritMultiplier:BASE", "CritMultiplier", "BASE", 30, 0, 0 },
+    { "PhysicalMin:BASE", "PhysicalMin", "BASE", 40, 0, 0 },
+    { "FireMin:BASE", "FireMin", "BASE", 40, 0, 0 },
+    { "ColdMin:BASE", "ColdMin", "BASE", 40, 0, 0 },
+    { "LightningMin:BASE", "LightningMin", "BASE", 40, 0, 0 },
+    { "ChaosMin:BASE", "ChaosMin", "BASE", 40, 0, 0 },
+    { "FirePenetration:BASE", "FirePenetration", "BASE", 10, 0, 0 },
+    { "ColdPenetration:BASE", "ColdPenetration", "BASE", 10, 0, 0 },
+    { "LightningPenetration:BASE", "LightningPenetration", "BASE", 10, 0, 0 },
+    { "ChaosPenetration:BASE", "ChaosPenetration", "BASE", 10, 0, 0 },
+    { "DotMultiplier:BASE", "DotMultiplier", "BASE", 15, 0, 0 },
+    { "Accuracy:INC", "Accuracy", "INC", 30, 0, 0 },
+    { "AuraEffect:INC", "AuraEffect", "INC", 15, 0, 0 },
+    { "ManaReservationEfficiency:INC", "ManaReservationEfficiency", "INC", 12, 0, 0 },
+    { "Life:INC", "Life", "INC", 15, 0, 0 },
+    { "Life:BASE", "Life", "BASE", 100, 0, 0 },
+    { "EnergyShield:INC", "EnergyShield", "INC", 15, 0, 0 },
+    { "EnergyShield:BASE", "EnergyShield", "BASE", 100, 0, 0 },
+    { "Armour:INC", "Armour", "INC", 25, 0, 0 },
+    { "Evasion:INC", "Evasion", "INC", 25, 0, 0 },
+    { "SpellSuppressionChance:BASE", "SpellSuppressionChance", "BASE", 15, 0, 0 },
+    { "BlockChance:BASE", "BlockChance", "BASE", 8, 0, 0 },
+    { "SpellBlockChance:BASE", "SpellBlockChance", "BASE", 8, 0, 0 },
+    { "FireResistMax:BASE", "FireResistMax", "BASE", 2, 0, 0 },
+    { "ColdResistMax:BASE", "ColdResistMax", "BASE", 2, 0, 0 },
+    { "LightningResistMax:BASE", "LightningResistMax", "BASE", 2, 0, 0 },
+    { "Str:BASE", "Str", "BASE", 50, 0, 0 },
+    { "Dex:BASE", "Dex", "BASE", 50, 0, 0 },
+    { "Int:BASE", "Int", "BASE", 50, 0, 0 },
+    { "Mana:INC", "Mana", "INC", 20, 0, 0 },
+    { "PowerChargesMax:BASE", "PowerChargesMax", "BASE", 1, 0, 0 },
+    { "FrenzyChargesMax:BASE", "FrenzyChargesMax", "BASE", 1, 0, 0 },
+    { "EnduranceChargesMax:BASE", "EnduranceChargesMax", "BASE", 1, 0, 0 }
+}
+
+local function handleCalcSensitivity(req)
+    local calcs = build.calcsTab.calcs
+    local useCurrent = req.UseCurrentBuild == true
+
+    if not useCurrent and req.SkillGemName and req.SkillGemName ~= "" then
+        local b = req.Baseline or {}
+        local solvedTree = req.SolvedTree
+        local equipped = req.EquippedUniqueRawBySlot or {}
+        if solvedTree then
+            applySolvedTree(solvedTree, false)
+        end
+        clearAndEquipItems(equipped, req.WeaponBaseCategory or "Staff", req.UseTwoHandBaseline ~= false, b.GearTier or 1, solvedTree, false, req.OffhandMode or "")
+        local auras = solvedTree and solvedTree.AuraGemNames or {}
+        local enlLvl = solvedTree and solvedTree.AuraEnlightenLevel or 0
+        setupSkillGroups(req.SkillGemName, req.SupportGemNames or {}, b.GemLevel or 20, b.GemQuality or 20, req.MainSkillSlot or "Body Armour", req.SecondaryGroups or {}, auras, req.MainSkillStageCount or 0, req.MainSkillCount or 1, req.MainActiveSkillIndex or 1, enlLvl, b.GearTier or 1, req.GrantedSkillId or "", req.GrantedSkillLevel or 0)
+        applyBaselineConfig(b, solvedTree ~= nil, solvedTree, equipped)
+    end
+
+    local function evalOutput(extraName, extraType, extraVal, extraFlags, extraKw)
+        local env = calcs.initEnv(build, "CALCULATOR")
+        if extraName then
+            local mdb = env.player.modDB
+            mdb:NewMod(extraName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+            -- Mirror Min -> Max for flat added damage probes so average damage rises by exactly extraVal
+            if extraName:find("Min$", 1) then
+                local maxName = extraName:gsub("Min$", "Max")
+                mdb:NewMod(maxName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+            end
+        end
+        calcs.perform(env)
+        local out = env.player.output
+        local dps = math.max(1.0, tonumber(out.FullDPS) or tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 1.0)
+        local ehp = math.max(1.0, tonumber(out.TotalEHP) or 1.0)
+        local physMH = math.max(1.0, tonumber(out.PhysicalMaximumHitTaken) or 1.0)
+        local eleMH = math.max(1.0, math.min(
+            tonumber(out.FireMaximumHitTaken) or 1e9,
+            tonumber(out.ColdMaximumHitTaken) or 1e9,
+            tonumber(out.LightningMaximumHitTaken) or 1e9))
+        if eleMH >= 1e8 then eleMH = physMH end
+        return dps, ehp, math.min(physMH, eleMH), out, env.player.mainSkill
+    end
+
+    local baseDps, baseEhp, baseMh, baseOut, mainSk = evalOutput(nil)
+    local logBaseDps = math.log(baseDps)
+    local logBaseEhp = math.log(baseEhp)
+    local logBaseMh = math.log(baseMh)
+
+    -- Exact zero-loss pruning of provably-inactive axes using PoB's own baseline skillFlags & output
+    local sf = (mainSk and mainSk.skillFlags) or {}
+    local isAtk = sf.attack == true
+    local isSp = sf.spell == true
+    local hasDot = (tonumber(baseOut.TotalDotDPS) or 0) > 1 or (tonumber(baseOut.PoisonDPS) or 0) > 1 or (tonumber(baseOut.IgniteDPS) or 0) > 1 or (tonumber(baseOut.BleedDPS) or 0) > 1
+    local hasEs = (tonumber(baseOut.EnergyShield) or 0) >= 80
+    local hasLife = (tonumber(baseOut.Life) or 0) > 10
+    local hasArm = (tonumber(baseOut.Armour) or 0) >= 80
+    local hasEva = (tonumber(baseOut.Evasion) or 0) >= 80
+    local hasBlk = (tonumber(baseOut.EffectiveBlockChance) or tonumber(baseOut.BlockChance) or 0) >= 1
+
+    local dpsGrad, ehpGrad, mhGrad = {}, {}, {}
+    for _, p in ipairs(SENSITIVITY_PROBES) do
+        local key, mName, mType, delta, mFlags, mKw = p[1], p[2], p[3], p[4], p[5], p[6]
+        local skip =
+            (key == "SpellDamage:INC" and not isSp)
+            or ((key == "AttackDamage:INC" or key == "Accuracy:INC") and not isAtk)
+            or ((key == "DotDamage:INC" or key == "DotMultiplier:BASE") and not hasDot)
+            or ((key == "Life:INC" or key == "Life:BASE") and not hasLife)
+            or (key == "EnergyShield:INC" and not hasEs)
+            or (key == "Armour:INC" and not hasArm)
+            or (key == "Evasion:INC" and not hasEva)
+            or ((key == "BlockChance:BASE" or key == "SpellBlockChance:BASE") and not hasBlk)
+        if not skip then
+            local okP, d1, e1, m1 = pcall(evalOutput, mName, mType, delta, mFlags, mKw)
+            if okP and d1 then
+                local gD = (math.log(d1) - logBaseDps) / delta
+                local gE = (math.log(e1) - logBaseEhp) / delta
+                local gM = (math.log(m1) - logBaseMh) / delta
+                if math.abs(gD) > 1e-6 then dpsGrad[key] = gD end
+                if math.abs(gE) > 1e-6 then ehpGrad[key] = gE end
+                if math.abs(gM) > 1e-6 then mhGrad[key] = gM end
+            end
+        end
+    end
+
+    return {
+        Success = true,
+        BaseDps = baseDps,
+        BaseEhp = baseEhp,
+        BaseMinMaxHit = baseMh,
+        DpsPerUnit = dpsGrad,
+        EhpPerUnit = ehpGrad,
+        MaxHitPerUnit = mhGrad
+    }
+end
+
 local DISPATCH_EVAL_COUNT = 0
 
 function pob_dispatch(jsonReq)
@@ -5120,6 +5751,10 @@ function pob_dispatch(jsonReq)
             return handleExportModFeatures()
         elseif cmd == "export_tree_data" then
             return handleExportTreeData()
+        elseif cmd == "export_algebraic_ir" then
+            return handleExportAlgebraicIR()
+        elseif cmd == "calc_sensitivity" then
+            return handleCalcSensitivity(req)
         elseif cmd == "skill_base_profile" then
             return handleSkillBaseProfile(req)
         elseif cmd == "set_imported_build" then
@@ -5143,7 +5778,7 @@ function pob_dispatch(jsonReq)
     req = nil
 
     -- Release bulky temporary tables after heavy exports, and run lightweight incremental GC during eval bursts
-    if cmd == "catalog" or cmd == "export_mod_features" or cmd == "export_tree_data" then
+    if cmd == "catalog" or cmd == "export_mod_features" or cmd == "export_tree_data" or cmd == "export_algebraic_ir" then
         collectgarbage("collect")
     elseif cmd == "eval" or cmd == "batch_eval" then
         DISPATCH_EVAL_COUNT = DISPATCH_EVAL_COUNT + 1

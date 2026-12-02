@@ -379,6 +379,7 @@ public class FactorGraphAndFeelTests
         Assert.True(paraVec.DoubleDamage >= 0.99f, $"Expected Paradoxica DoubleDamage=1.0 via {{Hand}}Attack, got {paraVec.DoubleDamage}");
 
         // 3. Law 2 + Law 3 Live PoB: Tri-Elemental Bow + Tier-3 Quiver + Trinity (50 Resonance) + Orthogonal Mark on Hit + CWDT Immortal Call!
+        solver.AlgebraicCategory = new PoESlotOptimizer.Core.Algebra.StatCouplingCategory(await pool.ExportAlgebraicUniverseAsync());
         var laTree = solver.SolveBestTreeForSkill(laEleProfile!, true, true, true, new TreeSolveDirective(ForceDefenseProfile: "EvasionES", GearTier: 3)).TreeSpec;
         var laBaseNoOrtho = await pool.EvaluateAsync(new PoBEvalRequest
         {

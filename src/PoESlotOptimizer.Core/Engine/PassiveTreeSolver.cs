@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Models;
 
 namespace PoESlotOptimizer.Core.Engine;
@@ -154,6 +155,13 @@ public sealed class PassiveTreeSolver
     private const int MainPassiveBudget = 110;
     private const double TargetTreeIncLife = 1.32;
     private const int MaxDefensePhasePoints = 52;
+
+    /// <summary>
+    /// Optional PoE-agnostic algebraic category loaded from PoB's lossless ModDB IR.
+    /// When attached, Eldritch implicits, Watcher's Eye selection, and node valuation
+    /// operate directly on PoB's native ModEldritch.lua, WatchersEye.lua, and full ModAtoms.
+    /// </summary>
+    public StatCouplingCategory? AlgebraicCategory { get; set; }
 
     // Natural Tree Keystones actively modeled by the Producer-Consumer Factor Graph
     private static readonly HashSet<string> SafeKeystones = new(StringComparer.OrdinalIgnoreCase)
@@ -2052,13 +2060,16 @@ public sealed class PassiveTreeSolver
         bool isHighTier = directive.GearTier >= 2;
 
         var eldritch = EndgameScalingCatalog.SelectEldritchImplicits(
-            profile, chosenAuras, defProfile, directive.ScalingAxis, directive.GearTier, buildClear, buildEhp);
+            profile, chosenAuras, defProfile, directive.ScalingAxis, directive.GearTier, buildClear, buildEhp,
+            algebraicCategory: AlgebraicCategory);
 
         string watchersEyeLabel = "";
         double watchersEyePrice = 0.0;
         if (isHighTier && socketedJewels.Count > 0)
         {
-            var eye = EndgameScalingCatalog.BuildRealisticWatchersEye(profile, chosenAuras, hasChaosInoculation, isCritBuild, directive.GearTier);
+            var eye = EndgameScalingCatalog.BuildRealisticWatchersEye(
+                profile, chosenAuras, hasChaosInoculation, isCritBuild, directive.GearTier,
+                algebraicCategory: AlgebraicCategory);
             if (eye is not null)
             {
                 int firstSock = socketedJewels.Keys.OrderBy(k => k).First();
@@ -2070,8 +2081,8 @@ public sealed class PassiveTreeSolver
 
         // Honest Flask Selection: NEVER pad Pinnacle Boss DPS with 1-use Bottled Faith / Dying Sun unless backed by
         // a real flask-sustain engine (Pathfinder or The Traitor)! Use honest sustained flasks otherwise.
-        bool hasBossFlaskEngine = ascPath.AscendancyName.Equals("Pathfinder", StringComparison.OrdinalIgnoreCase)
-            || directive.TimelessConqueror.Equals("Balbala", StringComparison.OrdinalIgnoreCase);
+        bool hasBossFlaskEngine = EndgameScalingCatalog.HasPassiveFlaskChargeEngine(
+            ascPath.AscendancyName, directive.TimelessConqueror, AlgebraicCategory);
         var activeFlasks = new List<string>(5);
         if (hasChaosInoculation)
         {
@@ -2112,7 +2123,7 @@ public sealed class PassiveTreeSolver
         }
 
         var (_, _, flaskUptimeNote) = EndgameScalingCatalog.EvaluateHonestFlaskUptime(
-            ascPath.AscendancyName, directive.TimelessConqueror, activeFlasks, isBossConfig: true);
+            ascPath.AscendancyName, directive.TimelessConqueror, activeFlasks, isBossConfig: true, algebraicCategory: AlgebraicCategory, hasFlaskEngineOverride: hasBossFlaskEngine);
 
         // Producer-Gated Honest Combat Buff Flags (ONLY enabled when backed by an actual equipped producer!)
         var genBuffs = ComputeProducerGatedBuffs(profile, ascPath.AscendancyName, activeFlasks, chosenAuras, eldritch.UnlockedBuffFlags, directive, isEleSkill, hasBossFlaskEngine);

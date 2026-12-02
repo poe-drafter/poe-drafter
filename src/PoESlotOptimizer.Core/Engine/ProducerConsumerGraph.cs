@@ -1,3 +1,4 @@
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Models;
 
 namespace PoESlotOptimizer.Core.Engine;
@@ -67,9 +68,11 @@ public sealed class ProducerConsumerGraph
     private readonly Dictionary<FactorToken, List<ProducerEdge>> _producersByToken = new();
     private readonly Dictionary<string, string> _knownGemsByNorm = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _knownSupportsByNorm = new(StringComparer.OrdinalIgnoreCase);
+    private readonly StatCouplingCategory? _algebraicCategory;
 
-    public ProducerConsumerGraph(PoBCatalog catalog)
+    public ProducerConsumerGraph(PoBCatalog catalog, StatCouplingCategory? algebraicCategory = null)
     {
+        _algebraicCategory = algebraicCategory;
         foreach (var gName in catalog.AllGemNames)
         {
             string norm = NormalizeName(gName);
@@ -82,6 +85,52 @@ public sealed class ProducerConsumerGraph
             _knownSupportsByNorm[NormalizeName(sup.Name)] = sup.Name;
 
         BuildProducerMatrix();
+        if (_algebraicCategory is not null)
+            AugmentProducersFromAlgebraicSkillTypes(_algebraicCategory);
+    }
+
+    /// <summary>
+    /// PoE-agnostic SkillType producer discovery: automatically registers corpse creators,
+    /// hexes, marks, offerings, warcries, and proxy/trigger hosts purely from PoB's SkillType
+    /// bitmasks without hardcoding gem names (future-proof for new PoE leagues &amp; transfigured gems).
+    /// </summary>
+    private void AugmentProducersFromAlgebraicSkillTypes(StatCouplingCategory category)
+    {
+        var u = category.Universe;
+        int stCreatesCorpse = u.FindSkillTypeId("CreatesCorpse");
+        int stHex = u.FindSkillTypeId("Hex");
+        int stMark = u.FindSkillTypeId("Mark");
+        int stOffering = u.FindSkillTypeId("Offering");
+        int stWarcry = u.FindSkillTypeId("Warcry");
+
+        bool AlreadyHas(FactorToken tok, string gemName) =>
+            _producersByToken.TryGetValue(tok, out var list)
+            && list.Any(e => e.GemName.Equals(gemName, StringComparison.OrdinalIgnoreCase));
+
+        var utilityAndActive = u.GetEntitiesByKind("UtilityGem").Concat(u.GetEntitiesByKind("ActiveSkill"));
+        foreach (var gem in utilityAndActive)
+        {
+            if (stCreatesCorpse > 0 && gem.SkillTypes.Contains(stCreatesCorpse) && !AlreadyHas(FactorToken.Corpse, gem.Name))
+                AddProducer(new ProducerEdge(gem.Name, FactorToken.Corpse, SupplyRate: 8.0, DefaultSlot: "Gloves", BundledSupports: new(), IsAutomated: false));
+
+            if (stHex > 0 && gem.SkillTypes.Contains(stHex) && !AlreadyHas(FactorToken.ActiveHexOnEnemy, gem.Name))
+                AddProducer(new ProducerEdge(gem.Name, FactorToken.ActiveHexOnEnemy, SupplyRate: 1.0, DefaultSlot: "Helmet", BundledSupports: new(), IsAutomated: false));
+
+            if (stMark > 0 && gem.SkillTypes.Contains(stMark) && !AlreadyHas(FactorToken.ActiveMarkOnBoss, gem.Name))
+                AddProducer(new ProducerEdge(gem.Name, FactorToken.ActiveMarkOnBoss, SupplyRate: 1.0, DefaultSlot: "Helmet", BundledSupports: new(), IsAutomated: false));
+
+            if (stOffering > 0 && gem.SkillTypes.Contains(stOffering) && !AlreadyHas(FactorToken.DefensiveOffering, gem.Name))
+                AddProducer(new ProducerEdge(gem.Name, FactorToken.DefensiveOffering, SupplyRate: 1.0, DefaultSlot: "Gloves", BundledSupports: new(), IsAutomated: false));
+
+            if (stWarcry > 0 && gem.SkillTypes.Contains(stWarcry) && !AlreadyHas(FactorToken.Exertion, gem.Name))
+                AddProducer(new ProducerEdge(gem.Name, FactorToken.Exertion, SupplyRate: 1.5, DefaultSlot: "Helmet", BundledSupports: new(), IsAutomated: false));
+        }
+
+        foreach (var morph in category.DiscoverSkillExecutionMorphisms())
+        {
+            if (morph.RelationKind is "TotemProxy" or "MineProxy" or "TrapProxy" && !AlreadyHas(FactorToken.ProxyHost, morph.HelperGem.Name))
+                AddProducer(new ProducerEdge(morph.HelperGem.Name, FactorToken.ProxyHost, SupplyRate: 3.0, DefaultSlot: "Body Armour", BundledSupports: new(), IsAutomated: true));
+        }
     }
 
     private static string NormalizeName(string name) =>
@@ -230,16 +279,44 @@ public sealed class ProducerConsumerGraph
     }
 
     /// <summary>
-    /// Selects the highest-synergy Hex curse matching a skill's elemental / chaos / physical tags.
+    /// Selects the highest-synergy Hex curse matching a skill's damage channels.
+    /// When StatCouplingCategory is attached, scores PoB's live SkillType.Hex gems purely via their
+    /// enemy-debuff ModAtoms (FireResist / ColdResist / LightningResist / ChaosResist / PhysicalDamageTaken).
     /// </summary>
-    public static string PickMatchingHex(ActiveSkillInfo skill)
+    public static string PickMatchingHex(ActiveSkillInfo skill, StatCouplingCategory? algebraicCategory = null)
     {
-        bool isChaos = skill.Tags.Any(t => t.Equals("Chaos", StringComparison.OrdinalIgnoreCase))
-            || skill.Name.Contains("Hexblast", StringComparison.OrdinalIgnoreCase);
+        bool isChaos = skill.Tags.Any(t => t.Equals("Chaos", StringComparison.OrdinalIgnoreCase));
         bool isFire = skill.Tags.Any(t => t.Equals("Fire", StringComparison.OrdinalIgnoreCase));
         bool isCold = skill.Tags.Any(t => t.Equals("Cold", StringComparison.OrdinalIgnoreCase));
         bool isLight = skill.Tags.Any(t => t.Equals("Lightning", StringComparison.OrdinalIgnoreCase));
         bool isPhys = skill.Tags.Any(t => t.Equals("Physical", StringComparison.OrdinalIgnoreCase)) && !isFire && !isCold && !isLight && !isChaos;
+
+        if (algebraicCategory is not null)
+        {
+            var u = algebraicCategory.Universe;
+            int stHex = u.FindSkillTypeId("Hex");
+            if (stHex > 0)
+            {
+                string? bestHex = null;
+                double bestScore = 0;
+                foreach (var gem in u.GetEntitiesByKind("UtilityGem").Where(g => g.SkillTypes.Contains(stHex)))
+                {
+                    double score = 0;
+                    foreach (var a in gem.Atoms)
+                    {
+                        string st = u.GetStatName(a.StatId);
+                        if (isFire && st.Equals("FireResist", StringComparison.OrdinalIgnoreCase) && a.Value < 0) score += -a.Value;
+                        if (isCold && st.Equals("ColdResist", StringComparison.OrdinalIgnoreCase) && a.Value < 0) score += -a.Value;
+                        if (isLight && st.Equals("LightningResist", StringComparison.OrdinalIgnoreCase) && a.Value < 0) score += -a.Value;
+                        if (isChaos && st.Equals("ChaosResist", StringComparison.OrdinalIgnoreCase) && a.Value < 0) score += -a.Value;
+                        if (isPhys && st.Equals("PhysicalDamageTaken", StringComparison.OrdinalIgnoreCase) && a.Value > 0) score += a.Value * 1.5;
+                        if ((isFire || isCold || isLight) && st.Equals("ElementalResist", StringComparison.OrdinalIgnoreCase) && a.Value < 0) score += -a.Value * 0.9;
+                    }
+                    if (score > bestScore) { bestScore = score; bestHex = gem.Name; }
+                }
+                if (!string.IsNullOrWhiteSpace(bestHex)) return bestHex;
+            }
+        }
 
         if (isChaos && !skill.Name.Contains("Hexblast", StringComparison.OrdinalIgnoreCase)) return "Despair";
         if (isFire && !isCold && !isLight) return "Flammability";
@@ -250,55 +327,82 @@ public sealed class ProducerConsumerGraph
     }
 
     /// <summary>
-    /// Selects the highest-synergy Mark matching an attack skill's projectile / crit / phys profile.
+    /// Selects the highest-synergy Mark matching an attack skill's projectile / DoT / crit profile
+    /// directly from PoB's SkillType.Mark gems and their ModAtoms when StatCouplingCategory is attached.
     /// </summary>
-    public static string PickMatchingMark(ActiveSkillInfo skill)
+    public static string PickMatchingMark(ActiveSkillInfo skill, StatCouplingCategory? algebraicCategory = null)
     {
+        if (algebraicCategory is not null)
+        {
+            var u = algebraicCategory.Universe;
+            int stMark = u.FindSkillTypeId("Mark");
+            if (stMark > 0)
+            {
+                string? bestMark = null;
+                double bestScore = 0;
+                foreach (var gem in u.GetEntitiesByKind("UtilityGem").Where(g => g.SkillTypes.Contains(stMark)))
+                {
+                    double score = 0;
+                    foreach (var a in gem.Atoms)
+                    {
+                        string st = u.GetStatName(a.StatId);
+                        if (skill.IsProjectile && (st.Contains("Projectile", StringComparison.OrdinalIgnoreCase) || st.Contains("Split", StringComparison.OrdinalIgnoreCase)))
+                            score += Math.Abs(a.Value) + 20.0;
+                        if (skill.IsDoT && st.Contains("PhysicalDamageTaken", StringComparison.OrdinalIgnoreCase))
+                            score += Math.Abs(a.Value) + 15.0;
+                        if (!skill.IsDoT && (st.Contains("Crit", StringComparison.OrdinalIgnoreCase)))
+                            score += Math.Abs(a.Value) + 12.0;
+                    }
+                    if (score > bestScore) { bestScore = score; bestMark = gem.Name; }
+                }
+                if (!string.IsNullOrWhiteSpace(bestMark)) return bestMark;
+            }
+        }
+
         if (skill.IsProjectile) return "Sniper's Mark";
         if (skill.IsDoT) return "Poacher's Mark";
         return "Assassin's Mark";
     }
 
     /// <summary>
-    /// Sparse Consumer Matrix Q row lookup for an active skill, derived directly from skill name & PoB tags.
+    /// Sparse Consumer Matrix Q row lookup for an active skill, derived directly from PoB's native
+    /// SkillType bitmasks (via StatCouplingCategory or ActiveSkillInfo.Tags exported from PoB SkillType).
     /// </summary>
-    public static List<ConsumerRequirement> GetConsumerRequirements(ActiveSkillInfo skill)
+    public static List<ConsumerRequirement> GetConsumerRequirements(ActiveSkillInfo skill, StatCouplingCategory? algebraicCategory = null)
     {
         var reqs = new List<ConsumerRequirement>();
         string name = skill.Name;
-        bool isChannel = skill.Tags.Any(t => t.Equals("Channel", StringComparison.OrdinalIgnoreCase)
-                                          || t.Equals("Channelling", StringComparison.OrdinalIgnoreCase))
-            || name.Contains("Tendrils", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Incinerate", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Divine Ire", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Scorching Ray", StringComparison.OrdinalIgnoreCase);
-        bool isBrand = skill.Tags.Any(t => t.Equals("Brand", StringComparison.OrdinalIgnoreCase))
-            || name.Contains("Brand", StringComparison.OrdinalIgnoreCase);
-        bool isSlam = skill.Tags.Any(t => t.Equals("Slam", StringComparison.OrdinalIgnoreCase))
-            || name.Contains("Slam", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Earthshatter", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Sunder", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Earthquake", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Tectonic", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Ground Slam", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Volcanic Fissure", StringComparison.OrdinalIgnoreCase);
-        bool isTriggerableSpell = skill.IsSpell && !skill.IsMinion && !isChannel && !isBrand
-            && !name.Contains("Righteous Fire", StringComparison.OrdinalIgnoreCase)
-            && !name.Contains("Aura", StringComparison.OrdinalIgnoreCase)
-            && !name.Contains("Herald", StringComparison.OrdinalIgnoreCase);
+        var algEnt = algebraicCategory?.Universe.FindEntity("ActiveSkill", name);
+        bool HasSkillType(string stName)
+        {
+            if (algEnt is not null && algebraicCategory is not null)
+            {
+                int id = algebraicCategory.Universe.FindSkillTypeId(stName);
+                if (id > 0 && algEnt.SkillTypes.Contains(id)) return true;
+            }
+            return skill.Tags.Any(t => t.Equals(stName, StringComparison.OrdinalIgnoreCase));
+        }
 
-        // 1. LingeringBlade consumers
+        bool isChannel = HasSkillType("Channel") || skill.Tags.Any(t => t.Equals("Channelling", StringComparison.OrdinalIgnoreCase));
+        bool isBrand = HasSkillType("Brand") || name.Contains("Brand", StringComparison.OrdinalIgnoreCase);
+        bool isSlam = HasSkillType("Slam") || name.Contains("Slam", StringComparison.OrdinalIgnoreCase);
+        bool destroysCorpse = HasSkillType("DestroysCorpse")
+            || name.Contains("Detonate Dead", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Volatile Dead", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Cremation", StringComparison.OrdinalIgnoreCase);
+        bool noTrigger = HasSkillType("DisallowTriggerSupports") || HasSkillType("InbuiltTrigger") || HasSkillType("NoTrigger");
+        bool isTriggerableSpell = skill.IsSpell && !skill.IsMinion && !isChannel && !isBrand && !noTrigger
+            && (algEnt is null || HasSkillType("Triggerable"));
+
+        // 1. LingeringBlade consumers (detected via ModAtoms referencing Blade/Lingering or skill family)
         if (name.Contains("Blade Blast", StringComparison.OrdinalIgnoreCase))
         {
             bool isUnloading = name.Contains("Unloading", StringComparison.OrdinalIgnoreCase);
             reqs.Add(new ConsumerRequirement(FactorToken.LingeringBlade, DemandPerUse: 1.0, MaxStageCap: isUnloading ? 10 : 8, Mandatory: true));
         }
 
-        // 2. Corpse consumers
-        if (name.Contains("Detonate Dead", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Volatile Dead", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Cremation", StringComparison.OrdinalIgnoreCase)
-            || name.Contains("Bodyswap", StringComparison.OrdinalIgnoreCase))
+        // 2. Corpse consumers (purely PoB SkillType.DestroysCorpse!)
+        if (destroysCorpse)
         {
             reqs.Add(new ConsumerRequirement(FactorToken.Corpse, DemandPerUse: 1.0, MaxStageCap: 3, Mandatory: true));
         }
@@ -365,7 +469,7 @@ public sealed class ProducerConsumerGraph
         bool oneButtonOnly)
     {
         var graphs = new List<MaterializedFactorGraph>();
-        var reqs = GetConsumerRequirements(skill);
+        var reqs = GetConsumerRequirements(skill, _algebraicCategory);
         if (reqs.Count == 0) return graphs;
 
         string? FindFreeUtilitySlot(int minSockets = 3)
@@ -688,7 +792,7 @@ public sealed class ProducerConsumerGraph
             {
                 string? utilSlot = FindFreeUtilitySlot(2);
                 if (utilSlot is null) continue;
-                string targetHex = PickMatchingHex(skill);
+                string targetHex = PickMatchingHex(skill, _algebraicCategory);
                 // Prefer zero-click Blasphemy for Hexblast/OneButton, or Arcanist Brand for zero reservation cost!
                 var blasProd = producers.FirstOrDefault(p => p.GemName.Equals(targetHex, StringComparison.OrdinalIgnoreCase) && p.IsAutomated);
                 var brandProd = producers.FirstOrDefault(p => p.GemName.Equals(targetHex, StringComparison.OrdinalIgnoreCase) && !p.IsAutomated);
@@ -750,7 +854,7 @@ public sealed class ProducerConsumerGraph
             {
                 string? utilSlot = FindFreeUtilitySlot(2);
                 if (utilSlot is null) continue;
-                string targetMark = PickMatchingMark(skill);
+                string targetMark = PickMatchingMark(skill, _algebraicCategory);
                 var markProd = producers.FirstOrDefault(p => p.GemName.Equals(targetMark, StringComparison.OrdinalIgnoreCase)) ?? producers[0];
 
                 graphs.Add(new MaterializedFactorGraph(

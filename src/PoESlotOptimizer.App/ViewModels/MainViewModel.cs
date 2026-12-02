@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PoESlotOptimizer.App.Services;
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Economy;
 using PoESlotOptimizer.Core.Engine;
 using PoESlotOptimizer.Core.Models;
@@ -18,6 +19,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private PoBWorkerPool? _pobPool;
     private SlotOptimizerEngine? _optimizer;
     private BuildOptimizerEngine? _buildOptimizer;
+    private StatCouplingCategory? _algebraicCategory;
     private PoBCatalog? _catalog;
     private EconomySnapshot? _currentEconomy;
     private CancellationTokenSource? _activeCts;
@@ -299,6 +301,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(DraftFromWorkbenchCommand))]
     [NotifyPropertyChangedFor(nameof(ShowQuickArchetypeStarters))]
+    [NotifyPropertyChangedFor(nameof(ShowDiscoveredCorePills))]
+    [NotifyPropertyChangedFor(nameof(ShowPreDraftCoreHint))]
     [NotifyPropertyChangedFor(nameof(ShowPlanChipTray))]
     [NotifyPropertyChangedFor(nameof(UnifiedOptimizeButtonText))]
     [NotifyPropertyChangedFor(nameof(UnifiedModeBadgeText))]
@@ -327,6 +331,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [NotifyCanExecuteChangedFor(nameof(DraftFromLockedChipsCommand))]
     [NotifyPropertyChangedFor(nameof(IsFrontierView))]
     [NotifyPropertyChangedFor(nameof(ShowQuickArchetypeStarters))]
+    [NotifyPropertyChangedFor(nameof(ShowDiscoveredCorePills))]
+    [NotifyPropertyChangedFor(nameof(ShowPreDraftCoreHint))]
     [NotifyPropertyChangedFor(nameof(ShowPlanChipTray))]
     [NotifyPropertyChangedFor(nameof(ShowOptimizerChipTray))]
     [NotifyPropertyChangedFor(nameof(UnifiedOptimizeButtonText))]
@@ -336,8 +342,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // Unified 1-Workspace Adaptive View Properties (Global Frontier <-> Guided Plan <-> Local Refinement)
     public bool IsFrontierView => !HasImportedCharacter;
     public bool ShowQuickArchetypeStarters => !HasImportedCharacter && !HasWorkbenchChips;
+    public bool HasDiscoveredCores => DiscoveredArchetypes.Count > 0;
+    public bool ShowDiscoveredCorePills => ShowQuickArchetypeStarters && HasDiscoveredCores;
+    public bool ShowPreDraftCoreHint => ShowQuickArchetypeStarters && !HasDiscoveredCores;
     public bool ShowPlanChipTray => !HasImportedCharacter && HasWorkbenchChips;
     public bool ShowOptimizerChipTray => HasImportedCharacter;
+
+    // Empty-filter overlay state for Builds DataGrid
+    public bool HasActiveBuildFilters =>
+        HasSkillFilter
+        || !string.Equals(SelectedArchetype, "All", StringComparison.OrdinalIgnoreCase)
+        || ParetoOnly
+        || UseMaxBudget
+        || OneButtonOnly;
+    public bool ShowNoMatchingBuildsEmptyState => _allBuilds.Count > 0 && FilteredBuilds.Count == 0;
     public string UnifiedOptimizeButtonText =>
         HasImportedCharacter ? "Optimize Build"
         : HasWorkbenchChips ? "Draft Plan"
@@ -419,7 +437,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _optDiffTitle = "Select an upgrade row to preview exact changes";
     [ObservableProperty] private string _optDiffCostSummary = "No changes selected";
     [ObservableProperty] private bool _hasActiveDiffs;
-    [ObservableProperty] private string _optAppliedSummaryText = "Import a PoB build or click 'Optimize →' in Build Finder, then click chips to unlock slots to perturb.";
+    [ObservableProperty] private string _optAppliedSummaryText = "Import a PoB build or click Refine in Build Finder, then unlock slots above to search upgrades.";
+
+    // Stateful Bulk Lock/Unlock Toggle Button State (View B Optimizer)
+    [ObservableProperty] private bool _isOptGearUnlocked;
+    [ObservableProperty] private bool _isOptGemsUnlocked;
+    [ObservableProperty] private bool _isOptTreeUnlocked;
+    [ObservableProperty] private bool _hasAnyOptUnlocked;
+    [ObservableProperty] private string _optGearToggleLabel = "Unlock Gear";
+    [ObservableProperty] private string _optGemsToggleLabel = "Unlock Gems";
+    [ObservableProperty] private string _optTreeToggleLabel = "Unlock Tree";
+    [ObservableProperty] private string _optAllLockToggleLabel = "Unlock All";
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ResetAppliedOptimizationsCommand))]
     private bool _hasAppliedOptimizations;
@@ -713,6 +741,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OptAppliedSummaryText = "Import a PoB build or click Refine on any build to unlock slots and find upgrades.";
         ImportedClassSummary = "No character imported";
         ImportedAurasSummary = "None";
+        RefreshOptLockToggleStates();
         UpdateCharacterBadge();
     }
 
@@ -814,12 +843,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
             UpdateOptimizerKpiStrip(_optBaselineEval, _optBaselineEval, []);
         }
         OptimizerChartNeedsRefresh?.Invoke(true);
+        RefreshOptLockToggleStates();
         OptAppliedSummaryText = "Unlock any slots above, then click Optimize Build to find upgrades.";
     }
 
     public void ToggleOptimizerChip(OptimizerToggleChip chip)
     {
         chip.IsLocked = !chip.IsLocked;
+        RefreshOptLockToggleStates();
         int unlockedCount = GetAllOptimizerChips().Count(c => c.IsUnlocked);
         OptAppliedSummaryText = unlockedCount == 0
             ? "All slots locked. Click any chip above to unlock it for upgrades."
@@ -829,10 +860,112 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private IEnumerable<OptimizerToggleChip> GetAllOptimizerChips() =>
         OptimizerGearChips.Concat(OptimizerSupportChips).Concat(OptimizerTreeChips);
 
+    private void RefreshOptLockToggleStates()
+    {
+        int gearTotal = OptimizerGearChips.Count;
+        int gearUnlocked = OptimizerGearChips.Count(c => c.IsUnlocked);
+        IsOptGearUnlocked = gearUnlocked > 0;
+        OptGearToggleLabel = gearUnlocked == 0
+            ? "Unlock Gear"
+            : (gearUnlocked >= gearTotal ? "Lock Gear" : $"Lock Gear ({gearUnlocked}/{gearTotal})");
+
+        int gemsTotal = OptimizerSupportChips.Count;
+        int gemsUnlocked = OptimizerSupportChips.Count(c => c.IsUnlocked);
+        IsOptGemsUnlocked = gemsUnlocked > 0;
+        OptGemsToggleLabel = gemsUnlocked == 0
+            ? "Unlock Gems"
+            : (gemsUnlocked >= gemsTotal ? "Lock Gems" : $"Lock Gems ({gemsUnlocked}/{gemsTotal})");
+
+        var treeUnlockable = OptimizerTreeChips.Where(c => c.Category != OptimizerChipCategory.Keystone).ToList();
+        int treeRefTotal = treeUnlockable.Count > 0 ? treeUnlockable.Count : OptimizerTreeChips.Count;
+        int treeUnlocked = OptimizerTreeChips.Count(c => c.IsUnlocked);
+        IsOptTreeUnlocked = treeUnlocked > 0;
+        OptTreeToggleLabel = treeUnlocked == 0
+            ? "Unlock Tree"
+            : (treeUnlocked >= treeRefTotal ? "Lock Tree" : $"Lock Tree ({treeUnlocked}/{treeRefTotal})");
+
+        HasAnyOptUnlocked = gearUnlocked > 0 || gemsUnlocked > 0 || treeUnlocked > 0;
+        OptAllLockToggleLabel = HasAnyOptUnlocked ? "Lock All" : "Unlock All";
+    }
+
+    [RelayCommand]
+    private void ToggleOptGearLock()
+    {
+        if (IsOptGearUnlocked)
+        {
+            foreach (var c in OptimizerGearChips) c.IsLocked = true;
+            RefreshOptLockToggleStates();
+            int rem = GetAllOptimizerChips().Count(c => c.IsUnlocked);
+            OptAppliedSummaryText = rem == 0
+                ? "All slots locked. Click any chip above to unlock it for upgrades."
+                : $"Gear locked. {rem} other slot{(rem == 1 ? "" : "s")} still unlocked.";
+        }
+        else
+        {
+            UnlockAllOptGear();
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleOptGemsLock()
+    {
+        if (IsOptGemsUnlocked)
+        {
+            foreach (var c in OptimizerSupportChips) c.IsLocked = true;
+            RefreshOptLockToggleStates();
+            int rem = GetAllOptimizerChips().Count(c => c.IsUnlocked);
+            OptAppliedSummaryText = rem == 0
+                ? "All slots locked. Click any chip above to unlock it for upgrades."
+                : $"Gems locked. {rem} other slot{(rem == 1 ? "" : "s")} still unlocked.";
+        }
+        else
+        {
+            UnlockAllOptSupports();
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleOptTreeLock()
+    {
+        if (IsOptTreeUnlocked)
+        {
+            foreach (var c in OptimizerTreeChips) c.IsLocked = true;
+            RefreshOptLockToggleStates();
+            int rem = GetAllOptimizerChips().Count(c => c.IsUnlocked);
+            OptAppliedSummaryText = rem == 0
+                ? "All slots locked. Click any chip above to unlock it for upgrades."
+                : $"Tree and utility locked. {rem} other slot{(rem == 1 ? "" : "s")} still unlocked.";
+        }
+        else
+        {
+            UnlockAllOptTree();
+        }
+    }
+
+    [RelayCommand]
+    private void ToggleOptAllLock()
+    {
+        if (HasAnyOptUnlocked)
+        {
+            LockAllOptChips();
+        }
+        else
+        {
+            foreach (var c in OptimizerGearChips) c.IsLocked = false;
+            foreach (var c in OptimizerSupportChips) c.IsLocked = false;
+            foreach (var c in OptimizerTreeChips.Where(c => c.Category != OptimizerChipCategory.Keystone))
+                c.IsLocked = false;
+            RefreshOptLockToggleStates();
+            int total = GetAllOptimizerChips().Count(c => c.IsUnlocked);
+            OptAppliedSummaryText = $"{total} slots unlocked across gear, gems, and tree. Click Optimize Build to search upgrades.";
+        }
+    }
+
     [RelayCommand]
     private void UnlockAllOptGear()
     {
         foreach (var c in OptimizerGearChips) c.IsLocked = false;
+        RefreshOptLockToggleStates();
         OptAppliedSummaryText = $"{GetAllOptimizerChips().Count(c => c.IsUnlocked)} slots unlocked for gear upgrades.";
     }
 
@@ -840,6 +973,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void UnlockAllOptSupports()
     {
         foreach (var c in OptimizerSupportChips) c.IsLocked = false;
+        RefreshOptLockToggleStates();
         OptAppliedSummaryText = $"{GetAllOptimizerChips().Count(c => c.IsUnlocked)} slots unlocked for active skill and support gem upgrades.";
     }
 
@@ -848,6 +982,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         foreach (var c in OptimizerTreeChips.Where(c => c.Category != OptimizerChipCategory.Keystone))
             c.IsLocked = false;
+        RefreshOptLockToggleStates();
         OptAppliedSummaryText = $"{GetAllOptimizerChips().Count(c => c.IsUnlocked)} slots unlocked for passive tree, anoint, and utility upgrades.";
     }
 
@@ -855,6 +990,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void LockAllOptChips()
     {
         foreach (var c in GetAllOptimizerChips()) c.IsLocked = true;
+        RefreshOptLockToggleStates();
         OptAppliedSummaryText = "All slots locked. Click any chip above to unlock it for upgrades.";
     }
 
@@ -996,6 +1132,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             // automatically unlock Supports + Anoint + Tree + Utility (keeping Main Skill locked unless unlocked via Unlock Gems).
             foreach (var c in OptimizerSupportChips.Where(c => c.Category == OptimizerChipCategory.Support)) c.IsLocked = false;
             foreach (var c in OptimizerTreeChips.Where(c => c.Category != OptimizerChipCategory.Keystone)) c.IsLocked = false;
+            RefreshOptLockToggleStates();
         }
 
         BeginActivity("Searching upgrades across unlocked slots...", initialPercent: 4);
@@ -1238,6 +1375,28 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _optBaselineEval = baseline;
         _optLastAppliedEval = null;
         HasImportedCharacter = true;
+
+        OptimizerGearChips.Clear();
+        OptimizerSupportChips.Clear();
+        OptimizerTreeChips.Clear();
+        foreach (var ch in BuildOptimizerEngine.BuildToggleChipsForCharacter(character))
+        {
+            switch (ch.Category)
+            {
+                case OptimizerChipCategory.Gear:
+                    OptimizerGearChips.Add(ch);
+                    break;
+                case OptimizerChipCategory.ActiveSkill:
+                case OptimizerChipCategory.Support:
+                    OptimizerSupportChips.Add(ch);
+                    break;
+                default:
+                    OptimizerTreeChips.Add(ch);
+                    break;
+            }
+        }
+        RefreshOptLockToggleStates();
+
         OptimizerSuggestions.Clear();
         foreach (var s in suggestions) OptimizerSuggestions.Add(s);
         BuildOptimizerEngine.PopulateInlineBarWidths(OptimizerSuggestions);
@@ -1479,6 +1638,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         };
     }
 
+    private string BuildReadyStatusMessage()
+    {
+        if (_allBuilds.Count > 0 && _currentEconomy is not null)
+            return $"Ready · {_allBuilds.Count} cached builds · {_currentEconomy.League} prices loaded.";
+        if (_currentEconomy is not null)
+            return $"Ready · {_currentEconomy.League} prices loaded. Click Draft Builds to explore.";
+        return "Ready. Click Refresh Prices to load current league economy.";
+    }
+
+    public Task WaitForBackgroundWarmupAsync()
+        => _pobPool?.BackgroundWarmupTask ?? Task.CompletedTask;
+
     public async Task InitializeAsync()
     {
         BeginActivity("Starting Path of Building engine...", indeterminate: true, initialPercent: 10);
@@ -1486,7 +1657,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             var prof = ParsePerformanceProfile(SelectedPerformanceProfile);
             int workers = DynamicCpuScheduler.ComputeOptimalWorkerCount(profile: prof);
-            var prog = new Progress<string>(msg => StatusMessage = msg);
+            // Guard late async Progress<T> posts so startup messages can never overwrite final Ready status
+            var prog = new Progress<string>(msg =>
+            {
+                if (IsBusy && !IsEngineReady)
+                    StatusMessage = msg;
+            });
 
             // Staged startup: Worker 0 boots immediately (~5s) so the UI becomes interactive fast;
             // remaining workers warm in the background and join the pool seamlessly.
@@ -1503,6 +1679,34 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 _evalCache.SaveCatalog(_pobPool.CatalogCacheKey, _catalog);
             }
 
+            // Load PoE-agnostic Algebraic Universe from SQLite cache immediately (~90ms),
+            // or warm it silently in the background on first launch so TTI never regresses!
+            var cachedAlg = _evalCache.TryLoadAlgebraicUniverse(_pobPool.CatalogCacheKey);
+            if (cachedAlg is not null)
+            {
+                _algebraicCategory = new StatCouplingCategory(cachedAlg);
+                if (_optimizer is not null) _optimizer.AlgebraicCategory = _algebraicCategory;
+                if (_buildOptimizer is not null) _buildOptimizer.AlgebraicCategory = _algebraicCategory;
+            }
+            else
+            {
+                var poolRef = _pobPool;
+                string algKey = _pobPool.CatalogCacheKey;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var exported = await poolRef.ExportAlgebraicUniverseAsync();
+                        _evalCache.SaveAlgebraicUniverse(algKey, exported);
+                        var cat = new StatCouplingCategory(exported);
+                        _algebraicCategory = cat;
+                        if (_optimizer is not null) _optimizer.AlgebraicCategory = cat;
+                        if (_buildOptimizer is not null) _buildOptimizer.AlgebraicCategory = cat;
+                    }
+                    catch { /* Non-fatal background cache warmup */ }
+                });
+            }
+
             int playableSkills = _catalog.ActiveSkills.Count(x => !x.IsMinion);
             AboutPoBVersionText = $"Path of Building Community {_catalog.PoBVersion}";
 
@@ -1515,6 +1719,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 string workerNote = ready < total ? $"warming {ready}/{total} workers" : $"{total} workers";
                 CatalogSummary = $"PoB {_catalog.PoBVersion} · {playableSkills} skills · {_catalog.Uniques.Count} uniques · {workerNote}";
+                if (ready >= total && !IsBusy && IsEngineReady
+                    && StatusMessage.Contains("warming", StringComparison.OrdinalIgnoreCase))
+                {
+                    StatusMessage = BuildReadyStatusMessage();
+                }
             }
             UpdateCatalogBadge(_pobPool.ReadyWorkerCount, _pobPool.WorkerCount);
             _pobPool.WorkerWarmupProgressed += (ready, total) =>
@@ -1568,12 +1777,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     });
                 }
             });
-            if (_allBuilds.Count > 0 && _currentEconomy is not null)
-                StatusMessage = $"Ready · {_allBuilds.Count} cached builds · {_currentEconomy.League} prices loaded.";
-            else if (_currentEconomy is not null)
-                StatusMessage = $"Ready · {_currentEconomy.League} prices loaded. Click Draft Builds to explore.";
-            else
-                StatusMessage = "Ready. Click Refresh Prices to load current league economy.";
+            StatusMessage = BuildReadyStatusMessage();
         }
         catch (Exception ex)
         {
@@ -1702,10 +1906,26 @@ public partial class MainViewModel : ObservableObject, IDisposable
         SelectedBuildSlots.Clear();
         if (value is not null)
         {
+            double divRate = Math.Max(1.0, CurrentDivineRate);
             foreach (var slot in value.Slots)
+            {
+                if (slot.DivinePrice <= 0 && slot.ChaosPrice >= 0.5)
+                    slot.DivinePrice = slot.ChaosPrice / divRate;
                 SelectedBuildSlots.Add(slot);
+            }
         }
         ChartNeedsRefresh?.Invoke(false);
+    }
+
+    [RelayCommand]
+    private void ResetBuildFilters()
+    {
+        SkillFilterText = "";
+        SelectedArchetype = "All";
+        ParetoOnly = false;
+        UseMaxBudget = false;
+        OneButtonOnly = false;
+        CommitSkillFilterNow();
     }
 
     [RelayCommand(CanExecute = nameof(CanRunAction))]
@@ -1983,6 +2203,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         foreach (var b in ordered)
             FilteredBuilds.Add(b);
 
+        OnPropertyChanged(nameof(HasActiveBuildFilters));
+        OnPropertyChanged(nameof(ShowNoMatchingBuildsEmptyState));
+
         if (SelectedBuild is null || !FilteredBuilds.Contains(SelectedBuild))
             SelectedBuild = FilteredBuilds.FirstOrDefault();
 
@@ -2188,9 +2411,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         double divRate = _currentEconomy?.DivineChaosRate ?? 150.0;
         var provenPool = GetAllKnownProvenBuilds();
-        _allDiscoveredArchetypes = ArchetypeDiscoveryEngine.DiscoverClusters(_catalog, provenPool, divRate);
+        _allDiscoveredArchetypes = ArchetypeDiscoveryEngine.DiscoverClusters(_catalog, provenPool, divRate, _algebraicCategory);
 
-        var options = ArchetypeDiscoveryEngine.BuildAutoCompleteCatalog(_catalog);
+        var options = ArchetypeDiscoveryEngine.BuildAutoCompleteCatalog(_catalog, _algebraicCategory);
         ArchetypePieceOptions.Clear();
         _pieceOptionByDisplay.Clear();
         foreach (var opt in options)
@@ -2217,7 +2440,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void ApplyArchetypeClusterFilter()
     {
-        IEnumerable<DiscoveredArchetypeCluster> q = _allDiscoveredArchetypes;
+        // Strictly data-driven: only surface build cores backed by actual PoB-verified drafted builds.
+        // Never invent or pre-populate a-priori "starter cores" before Draft Builds has run!
+        IEnumerable<DiscoveredArchetypeCluster> q = _allDiscoveredArchetypes.Where(cl => cl.HasProvenBuilds);
         if (!string.IsNullOrWhiteSpace(ArchetypeClusterSearch))
         {
             string f = ArchetypeClusterSearch.Trim();
@@ -2231,15 +2456,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         IOrderedEnumerable<DiscoveredArchetypeCluster> ordered = SelectedArchetypeSortMode switch
         {
-            "Best Value (DPS/c)" => q.OrderByDescending(c => c.HasProvenBuilds).ThenByDescending(c => c.BestValueDpsPerChaos).ThenBy(c => c.CoreCostChaos),
+            "Best Value (DPS/c)" => q.OrderByDescending(c => c.BestValueDpsPerChaos).ThenBy(c => c.CoreCostChaos),
             "Cheapest Core" => q.OrderBy(c => c.CoreCostChaos).ThenByDescending(c => c.BestPoBDps),
             "Most Proven Builds" => q.OrderByDescending(c => c.ProvenBuildCount).ThenByDescending(c => c.BestPoBDps),
-            _ => q.OrderByDescending(c => c.HasProvenBuilds).ThenByDescending(c => c.BestPoBDps).ThenBy(c => c.CoreCostChaos)
+            _ => q.OrderByDescending(c => c.BestPoBDps).ThenBy(c => c.CoreCostChaos)
         };
 
         DiscoveredArchetypes.Clear();
-        foreach (var cl in ordered)
+        foreach (var cl in ordered.Take(12))
             DiscoveredArchetypes.Add(cl);
+
+        OnPropertyChanged(nameof(HasDiscoveredCores));
+        OnPropertyChanged(nameof(ShowDiscoveredCorePills));
+        OnPropertyChanged(nameof(ShowPreDraftCoreHint));
     }
 
     private void SyncWorkbenchCollections()
@@ -2250,7 +2479,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         HasWorkbenchChips = WorkbenchChips.Count > 0;
 
         double divRate = _currentEconomy?.DivineChaosRate ?? 150.0;
-        var companions = ArchetypeDiscoveryEngine.SuggestCompanions(_workbenchSeed, _catalog, GetAllKnownProvenBuilds(), divRate);
+        var companions = ArchetypeDiscoveryEngine.SuggestCompanions(_workbenchSeed, _catalog, GetAllKnownProvenBuilds(), divRate, _algebraicCategory);
 
         CompanionUniques.Clear();
         foreach (var u in companions.CompanionUniques) CompanionUniques.Add(u);

@@ -1410,6 +1410,65 @@ public sealed class PoBWorkerPool : IDisposable
         await BroadcastToAllWorkersAsync("{\"Cmd\":\"clear_imported_build\"}", ct);
     }
 
+    /// <summary>
+    /// Exports PoB's full PoE-agnostic Algebraic Universe (raw ModList atoms, SkillType bitmasks,
+    /// passive nodes, masteries, native ModEldritch.lua and WatchersEye.lua pools) once for caching.
+    /// </summary>
+    public async Task<Algebra.AlgebraicUniverse> ExportAlgebraicUniverseAsync(CancellationToken ct = default)
+    {
+        string raw = await DispatchRawAsync("{\"Cmd\":\"export_algebraic_ir\"}", ct);
+        var universe = JsonSerializer.Deserialize<Algebra.AlgebraicUniverse>(raw, new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        }) ?? new Algebra.AlgebraicUniverse { Success = false, Error = "Empty response from export_algebraic_ir" };
+        if (!universe.Success)
+            throw new InvalidOperationException($"export_algebraic_ir failed: {universe.Error ?? "Unknown"}");
+        return universe;
+    }
+
+    /// <summary>
+    /// Runs the fast in-process LuaJIT Sensitivity Jacobian Oracle on either a skill/build spec
+    /// or the currently imported character, returning exact d(ln FullDPS)/dm, d(ln eHP)/dm, and d(ln MaxHit)/dm.
+    /// </summary>
+    public async Task<Algebra.SensitivityJacobian> CalcSensitivityAsync(
+        PoBEvalRequest? req = null,
+        bool useCurrentBuild = false,
+        CancellationToken ct = default)
+    {
+        object payload = useCurrentBuild || req is null
+            ? new { Cmd = "calc_sensitivity", UseCurrentBuild = true }
+            : new
+            {
+                Cmd = "calc_sensitivity",
+                UseCurrentBuild = false,
+                req.SkillGemName,
+                req.GrantedByUniqueName,
+                req.GrantedSkillId,
+                req.GrantedSkillLevel,
+                req.SupportGemNames,
+                req.MainSkillSlot,
+                req.SecondaryGroups,
+                req.MainSkillStageCount,
+                req.MainSkillCount,
+                req.MainActiveSkillIndex,
+                req.EquippedUniqueRawBySlot,
+                req.WeaponBaseCategory,
+                req.UseTwoHandBaseline,
+                req.OffhandMode,
+                req.SolvedTree,
+                req.Baseline
+            };
+        string json = JsonSerializer.Serialize(payload);
+        string raw = await DispatchRawAsync(json, ct);
+        var jac = JsonSerializer.Deserialize<Algebra.SensitivityJacobian>(raw, new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true
+        }) ?? new Algebra.SensitivityJacobian { Success = false, Error = "Empty response from calc_sensitivity" };
+        if (!jac.Success)
+            throw new InvalidOperationException($"calc_sensitivity failed: {jac.Error ?? "Unknown"}");
+        return jac;
+    }
+
     private async Task<string> BroadcastToAllWorkersAsync(string jsonPayload, CancellationToken ct)
     {
         await _broadcastLock.WaitAsync(ct);

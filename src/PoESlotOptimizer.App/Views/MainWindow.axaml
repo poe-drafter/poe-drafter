@@ -132,9 +132,9 @@
                 <Grid ColumnDefinitions="*,Auto" IsVisible="{Binding IsFrontierView}">
                   <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                     <!-- Unified Piece Pinning AutoComplete -->
-                    <Grid Width="268" Margin="0,0,5,2">
+                    <Grid Width="282" Margin="0,0,5,2">
                       <AutoCompleteBox x:Name="ArchetypePieceSearchBox"
-                                       Watermark="Pin Unique, Skill, Ascendancy, Keystone... (Ctrl+F)"
+                                       Watermark="Pin unique, skill, ascendancy... (Ctrl+F)"
                                        ItemsSource="{Binding ArchetypePieceOptions}"
                                        Text="{Binding ArchetypePieceInput}"
                                        FilterMode="Contains"
@@ -218,18 +218,46 @@
                   </WrapPanel>
 
                   <WrapPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button x:Name="UnlockOptGearButton" Classes="subtle" Padding="8,4" FontSize="11.5"
-                            Content="Unlock Gear" Command="{Binding UnlockAllOptGearCommand}" Margin="0,0,5,2"
-                            ToolTip.Tip="Unlock all gear slots for upgrades" />
-                    <Button x:Name="UnlockOptSupportsButton" Classes="subtle" Padding="8,4" FontSize="11.5"
-                            Content="Unlock Gems" Command="{Binding UnlockAllOptSupportsCommand}" Margin="0,0,5,2"
-                            ToolTip.Tip="Unlock active skill and support gems" />
-                    <Button x:Name="UnlockOptTreeButton" Classes="subtle" Padding="8,4" FontSize="11.5"
-                            Content="Unlock Tree" Command="{Binding UnlockAllOptTreeCommand}" Margin="0,0,5,2"
-                            ToolTip.Tip="Unlock passive tree, anoint, and utility" />
-                    <Button x:Name="LockAllOptButton" Classes="subtle" Padding="8,4" FontSize="11.5"
-                            Content="Lock All" Command="{Binding LockAllOptChipsCommand}" Margin="0,0,0,2"
-                            ToolTip.Tip="Lock every build piece back on" />
+                    <Button x:Name="UnlockOptGearButton" Classes="lock-toggle"
+                            Classes.active="{Binding IsOptGearUnlocked}"
+                            Command="{Binding ToggleOptGearLockCommand}" Margin="0,0,5,2"
+                            ToolTip.Tip="Toggle lock state for all gear slots">
+                      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <PathIcon Data="{StaticResource IconLockGeo}" Width="11" Height="11" IsVisible="{Binding !IsOptGearUnlocked}" />
+                        <PathIcon Data="{StaticResource IconUnlockGeo}" Width="11" Height="11" IsVisible="{Binding IsOptGearUnlocked}" />
+                        <TextBlock Text="{Binding OptGearToggleLabel}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
+                    <Button x:Name="UnlockOptSupportsButton" Classes="lock-toggle"
+                            Classes.active="{Binding IsOptGemsUnlocked}"
+                            Command="{Binding ToggleOptGemsLockCommand}" Margin="0,0,5,2"
+                            ToolTip.Tip="Toggle lock state for skills and gems">
+                      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <PathIcon Data="{StaticResource IconLockGeo}" Width="11" Height="11" IsVisible="{Binding !IsOptGemsUnlocked}" />
+                        <PathIcon Data="{StaticResource IconUnlockGeo}" Width="11" Height="11" IsVisible="{Binding IsOptGemsUnlocked}" />
+                        <TextBlock Text="{Binding OptGemsToggleLabel}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
+                    <Button x:Name="UnlockOptTreeButton" Classes="lock-toggle"
+                            Classes.active="{Binding IsOptTreeUnlocked}"
+                            Command="{Binding ToggleOptTreeLockCommand}" Margin="0,0,5,2"
+                            ToolTip.Tip="Toggle lock state for tree and utility">
+                      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <PathIcon Data="{StaticResource IconLockGeo}" Width="11" Height="11" IsVisible="{Binding !IsOptTreeUnlocked}" />
+                        <PathIcon Data="{StaticResource IconUnlockGeo}" Width="11" Height="11" IsVisible="{Binding IsOptTreeUnlocked}" />
+                        <TextBlock Text="{Binding OptTreeToggleLabel}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
+                    <Button x:Name="LockAllOptButton" Classes="lock-toggle"
+                            Classes.active="{Binding HasAnyOptUnlocked}"
+                            Command="{Binding ToggleOptAllLockCommand}" Margin="0,0,0,2"
+                            ToolTip.Tip="Lock or unlock all build slots together">
+                      <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <PathIcon Data="{StaticResource IconLockGeo}" Width="11" Height="11" IsVisible="{Binding HasAnyOptUnlocked}" />
+                        <PathIcon Data="{StaticResource IconUnlockGeo}" Width="11" Height="11" IsVisible="{Binding !HasAnyOptUnlocked}" />
+                        <TextBlock Text="{Binding OptAllLockToggleLabel}" VerticalAlignment="Center" />
+                      </StackPanel>
+                    </Button>
                   </WrapPanel>
                 </Grid>
               </StackPanel>
@@ -238,12 +266,19 @@
               <ScrollViewer HorizontalScrollBarVisibility="Disabled"
                             VerticalScrollBarVisibility="Auto"
                             AllowAutoHide="False"
-                            Padding="0,2,8,0">
+                            Padding="0,2,8,2">
                 <StackPanel Spacing="6">
 
-                  <!-- STATE A — 1-CLICK DISCOVERED BUILD CORE STARTERS (Wraps Responsively Across Full Width!) -->
-                  <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding ShowQuickArchetypeStarters}">
-                    <TextBlock Grid.Column="0" Classes="section" Text="STARTER CORES" VerticalAlignment="Top" Margin="0,6,10,0" />
+                  <!-- STATE A1 — PRE-DRAFT GUIDANCE (Zero A-Priori Guessed Starter Cores) -->
+                  <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding ShowPreDraftCoreHint}">
+                    <TextBlock Grid.Column="0" Classes="section" Text="DISCOVERED CORES" VerticalAlignment="Center" Margin="0,2,10,0" />
+                    <TextBlock Grid.Column="1" Classes="muted" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,2,0,0"
+                               Text="Run Draft Builds to discover proven build cores for current prices, or pin any unique, skill, or keystone above." />
+                  </Grid>
+
+                  <!-- STATE A2 — 1-CLICK PROVEN DISCOVERED BUILD CORES (Populated Strictly From Drafted Builds) -->
+                  <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding ShowDiscoveredCorePills}">
+                    <TextBlock Grid.Column="0" Classes="section" Text="DISCOVERED CORES" VerticalAlignment="Top" Margin="0,6,10,0" />
                     <ItemsControl Grid.Column="1" ItemsSource="{Binding DiscoveredArchetypes}">
                       <ItemsControl.ItemsPanel>
                         <ItemsPanelTemplate>
@@ -485,9 +520,9 @@
               <!-- Top Horizontal Split: Frontier Chart | Selected Draft Inspector -->
               <Grid Grid.Row="0">
                 <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="1.10*" MinWidth="320" />
+                  <ColumnDefinition Width="1.00*" MinWidth="320" />
                   <ColumnDefinition Width="8" />
-                  <ColumnDefinition Width="0.90*" MinWidth="320" />
+                  <ColumnDefinition Width="1.00*" MinWidth="340" />
                 </Grid.ColumnDefinitions>
 
                 <!-- Interactive Frontier Plot -->
@@ -583,57 +618,85 @@
                     <!-- Slot Opportunity Ledger -->
                     <DataGrid x:Name="SlotLedgerGrid" ItemsSource="{Binding SelectedBuildSlots}" AutoGenerateColumns="False">
                       <DataGrid.Columns>
-                        <DataGridTemplateColumn Width="Auto" MinWidth="102">
+                        <DataGridTemplateColumn Width="Auto" MinWidth="92" SortMemberPath="Slot">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Slot" Tip="Equipment or socketed link slot" />
                           </DataGridTemplateColumn.Header>
                           <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate x:DataType="models:SlotChoice">
-                              <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding Slot}">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding Slot}">
                                 <TextBlock Text="{Binding Slot}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                               </Border>
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Width="*" MinWidth="145">
+                        <DataGridTemplateColumn Width="*" MinWidth="130" SortMemberPath="Name">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Item / Gem" Tip="Equipped unique, gem, or link group" />
                           </DataGridTemplateColumn.Header>
                           <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate x:DataType="models:SlotChoice">
-                              <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding Name}">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding Name}">
                                 <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                               </Border>
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Binding="{Binding ChaosPrice, StringFormat='{}{0:0.#}'}" Width="Auto" MinWidth="72">
-                          <DataGridTextColumn.Header>
-                            <svc:ColumnHeaderInfo Text="Cost (c)" Tip="Effective Chaos price including 6-link" />
-                          </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding MarginalDpsDisplay}" Width="Auto" MinWidth="72">
-                          <DataGridTextColumn.Header>
+                        <DataGridTemplateColumn Width="Auto" MinWidth="76" SortMemberPath="ChaosPrice">
+                          <DataGridTemplateColumn.Header>
+                            <svc:ColumnHeaderInfo Text="Cost" Tip="Effective Chaos or Divine slot price" />
+                          </DataGridTemplateColumn.Header>
+                          <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:SlotChoice">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding CostTooltip}">
+                                <TextBlock Text="{Binding CostCompact}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                              </Border>
+                            </DataTemplate>
+                          </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Width="Auto" MinWidth="82" SortMemberPath="MarginalDpsGainPct">
+                          <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="ΔDPS" Tip="Exact DPS gained from this slot" />
-                          </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding MarginalEhpDisplay}" Width="Auto" MinWidth="70">
-                          <DataGridTextColumn.Header>
-                            <svc:ColumnHeaderInfo Text="ΔEHP" Tip="Exact EHP gained from this slot" />
-                          </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <DataGridTextColumn Binding="{Binding ListingsDisplay}" Width="Auto" MinWidth="68">
-                          <DataGridTextColumn.Header>
+                          </DataGridTemplateColumn.Header>
+                          <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:SlotChoice">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding MarginalDpsDisplay}">
+                                <TextBlock Text="{Binding MarginalDpsDisplay}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                              </Border>
+                            </DataTemplate>
+                          </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Width="Auto" MinWidth="82" SortMemberPath="MarginalEhpGainPct">
+                          <DataGridTemplateColumn.Header>
+                            <svc:ColumnHeaderInfo Text="ΔeHP" Tip="Exact EHP gained from this slot" />
+                          </DataGridTemplateColumn.Header>
+                          <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:SlotChoice">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding MarginalEhpDisplay}">
+                                <TextBlock Text="{Binding MarginalEhpDisplay}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                              </Border>
+                            </DataTemplate>
+                          </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Width="Auto" MinWidth="82" SortMemberPath="ListingCount">
+                          <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Listed" Tip="Active trade listings on poe.ninja" />
-                          </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
-                        <DataGridTemplateColumn Width="*" MinWidth="115">
+                          </DataGridTemplateColumn.Header>
+                          <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:SlotChoice">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding ListingsDisplay}">
+                                <TextBlock Text="{Binding ListingsDisplay}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                              </Border>
+                            </DataTemplate>
+                          </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Width="*" MinWidth="96" SortMemberPath="Notes">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Notes" Tip="Build caveats, downsides, or setup notes" />
                           </DataGridTemplateColumn.Header>
                           <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate x:DataType="models:SlotChoice">
-                              <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding Notes}">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding Notes}">
                                 <TextBlock Text="{Binding Notes}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                               </Border>
                             </DataTemplate>
@@ -651,9 +714,9 @@
               <!-- Bottom: Compact Table Filter Strip + Scannable 10-Column Builds DataGrid -->
               <DockPanel Grid.Row="2">
                 <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,Auto,*" Margin="0,0,0,6">
-                  <Grid Grid.Column="0" Width="230" Margin="0,0,8,0">
+                  <Grid Grid.Column="0" Width="252" Margin="0,0,8,0">
                     <AutoCompleteBox x:Name="SkillFilterTextBox"
-                                     Watermark="Filter table by skill, unique, support..."
+                                     Watermark="Filter by skill, unique, support..."
                                      ItemsSource="{Binding SkillFilterSuggestions}"
                                      Text="{Binding SkillFilterText}"
                                      FilterMode="Contains"
@@ -681,130 +744,153 @@
                              TextTrimming="CharacterEllipsis" />
                 </Grid>
 
-                <DataGrid x:Name="BuildsDataGrid"
-                          ItemsSource="{Binding FilteredBuilds}"
-                          SelectedItem="{Binding SelectedBuild}"
-                          AutoGenerateColumns="False">
-                  <DataGrid.Columns>
-                    <DataGridCheckBoxColumn Binding="{Binding IsParetoOptimal}" Width="Auto" MinWidth="64">
-                      <DataGridCheckBoxColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Best" Tip="Top best value build for cost" />
-                      </DataGridCheckBoxColumn.Header>
-                    </DataGridCheckBoxColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="165" SortMemberPath="SkillName">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Active Skill" Tip="Main damage skill and combo archetype" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding SkillTooltip}">
-                            <TextBlock Text="{Binding SkillDisplayName}" TextTrimming="CharacterEllipsis"
-                                       FontWeight="Medium" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="104" SortMemberPath="AscendancyDisplay">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Ascendancy" Tip="Solved Ascendancy, passive tree, and auras" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding TreeTooltip}">
-                            <TextBlock Text="{Binding AscendancyDisplay}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="78" SortMemberPath="TotalCostChaos">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Cost" Tip="Total effective Chaos or Divine cost" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding CostTooltip}">
-                            <TextBlock Text="{Binding CostCompact}" HorizontalAlignment="Right" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="92" SortMemberPath="PoBDps">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="PoB DPS" Tip="Path of Building Full boss DPS" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding DpsTooltip}">
-                            <TextBlock Text="{Binding DpsCompact}" HorizontalAlignment="Right" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource BadgeTextBrush}" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="76" SortMemberPath="EffectiveHealthPool">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="eHP" Tip="Effective hit pool from Path of Building" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding EhpTooltip}">
-                            <TextBlock Text="{Binding EhpCompact}" HorizontalAlignment="Right"
-                                       Foreground="{DynamicResource MetricCyanBrush}" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="68" SortMemberPath="ClearScore">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Clear" Tip="Screen clear coverage score out of 100" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding ClearTooltip}">
-                            <TextBlock Text="{Binding ClearDisplay}" HorizontalAlignment="Right"
-                                       Foreground="{DynamicResource MetricClearBrush}" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="96" SortMemberPath="EaseScore">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Ease" Tip="Playstyle ease and click minimization score" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding EaseTooltip}">
-                            <TextBlock Text="{Binding EaseDisplay}" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="Auto" MinWidth="96" SortMemberPath="StatusBadge">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Status" Tip="Sustain uptime and build feasibility checks" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding StatusTooltip}">
-                            <TextBlock Text="{Binding StatusBadge}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                    <DataGridTemplateColumn Width="*" MinWidth="180" SortMemberPath="UniquesSummary">
-                      <DataGridTemplateColumn.Header>
-                        <svc:ColumnHeaderInfo Text="Core Uniques" Tip="Unique items equipped — hover to expand" />
-                      </DataGridTemplateColumn.Header>
-                      <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate x:DataType="models:EvaluatedBuild">
-                          <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding UniquesSummary}">
-                            <TextBlock Text="{Binding UniquesSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                          </Border>
-                        </DataTemplate>
-                      </DataGridTemplateColumn.CellTemplate>
-                    </DataGridTemplateColumn>
-                  </DataGrid.Columns>
-                </DataGrid>
+                <Grid>
+                  <DataGrid x:Name="BuildsDataGrid"
+                            ItemsSource="{Binding FilteredBuilds}"
+                            SelectedItem="{Binding SelectedBuild}"
+                            AutoGenerateColumns="False">
+                    <DataGrid.Columns>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="68" SortMemberPath="IsParetoOptimal">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Best" Tip="Top best value build for cost" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" ToolTip.Tip="{Binding SkillTooltip}">
+                              <PathIcon Data="{StaticResource IconStarGeo}" Width="12" Height="12"
+                                        Foreground="{DynamicResource BadgeTextBrush}"
+                                        IsVisible="{Binding IsParetoOptimal}"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="165" SortMemberPath="SkillName">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Active Skill" Tip="Main damage skill and combo archetype" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding SkillTooltip}">
+                              <TextBlock Text="{Binding SkillDisplayName}" TextTrimming="CharacterEllipsis"
+                                         FontWeight="Medium" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="122" SortMemberPath="AscendancyDisplay">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Ascendancy" Tip="Solved Ascendancy, passive tree, and auras" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding TreeTooltip}">
+                              <TextBlock Text="{Binding AscendancyDisplay}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="78" SortMemberPath="TotalCostChaos">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Cost" Tip="Total effective Chaos or Divine cost" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding CostTooltip}">
+                              <TextBlock Text="{Binding CostCompact}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="96" SortMemberPath="PoBDps">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="PoB DPS" Tip="Path of Building Full boss DPS" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding DpsTooltip}">
+                              <TextBlock Text="{Binding DpsCompact}" HorizontalAlignment="Right" FontWeight="SemiBold"
+                                         Foreground="{DynamicResource BadgeTextBrush}" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="78" SortMemberPath="EffectiveHealthPool">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="eHP" Tip="Effective hit pool from Path of Building" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding EhpTooltip}">
+                              <TextBlock Text="{Binding EhpCompact}" HorizontalAlignment="Right"
+                                         Foreground="{DynamicResource MetricCyanBrush}" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="82" SortMemberPath="ClearScore">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Clear" Tip="Screen clear coverage score out of 100" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding ClearTooltip}">
+                              <TextBlock Text="{Binding ClearDisplay}" HorizontalAlignment="Right"
+                                         Foreground="{DynamicResource MetricClearBrush}" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="98" SortMemberPath="EaseScore">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Ease" Tip="Playstyle ease and click minimization score" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding EaseTooltip}">
+                              <TextBlock Text="{Binding EaseDisplay}" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="106" SortMemberPath="StatusBadge">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Status" Tip="Sustain uptime and build feasibility checks" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding StatusTooltip}">
+                              <TextBlock Text="{Binding StatusBadge}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="*" MinWidth="180" SortMemberPath="UniquesSummary">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Core Uniques" Tip="Unique items equipped — hover to expand" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding UniquesSummary}">
+                              <TextBlock Text="{Binding UniquesSummary}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                    </DataGrid.Columns>
+                  </DataGrid>
+
+                  <!-- Clean Empty-Filter State Overlay (1-Click Clear Filters) -->
+                  <Border Classes="inset" IsVisible="{Binding ShowNoMatchingBuildsEmptyState}"
+                          HorizontalAlignment="Center" VerticalAlignment="Center" Padding="18,12">
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                      <TextBlock Classes="muted" Text="No drafted builds match your active filters." VerticalAlignment="Center" />
+                      <Button x:Name="ResetBuildFiltersButton" Classes="subtle" Content="Clear Filters"
+                              Command="{Binding ResetBuildFiltersCommand}"
+                              ToolTip.Tip="Reset all active build table filters" />
+                    </StackPanel>
+                  </Border>
+                </Grid>
               </DockPanel>
             </Grid>
 
@@ -958,7 +1044,7 @@
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Width="Auto" MinWidth="60" SortMemberPath="IsParetoOptimal">
+                        <DataGridTemplateColumn Width="Auto" MinWidth="68" SortMemberPath="IsParetoOptimal">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Best" Tip="Best value upgrade for cost versus DPS" />
                           </DataGridTemplateColumn.Header>
@@ -998,7 +1084,7 @@
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Width="Auto" MinWidth="82" SortMemberPath="DeltaDpsPct">
+                        <DataGridTemplateColumn Width="Auto" MinWidth="86" SortMemberPath="DeltaDpsPct">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Δ DPS" Tip="Path of Building DPS percent change" />
                           </DataGridTemplateColumn.Header>
@@ -1015,7 +1101,7 @@
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTemplateColumn Width="Auto" MinWidth="76" SortMemberPath="DeltaEhpPct">
+                        <DataGridTemplateColumn Width="Auto" MinWidth="84" SortMemberPath="DeltaEhpPct">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Δ eHP" Tip="Path of Building eHP percent change" />
                           </DataGridTemplateColumn.Header>
@@ -1032,11 +1118,18 @@
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
-                        <DataGridTextColumn Binding="{Binding CostDisplay}" Width="Auto" MinWidth="66">
-                          <DataGridTextColumn.Header>
+                        <DataGridTemplateColumn Width="Auto" MinWidth="76" SortMemberPath="ChaosCost">
+                          <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Cost" Tip="Live poe.ninja market price estimate" />
-                          </DataGridTextColumn.Header>
-                        </DataGridTextColumn>
+                          </DataGridTemplateColumn.Header>
+                          <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate x:DataType="models:BuildPerturbation">
+                              <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding FullTooltip}">
+                                <TextBlock Text="{Binding CostDisplay}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                              </Border>
+                            </DataTemplate>
+                          </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
                         <DataGridTemplateColumn Width="Auto" MinWidth="88" SortMemberPath="NeedsRebalance">
                           <DataGridTemplateColumn.Header>
                             <svc:ColumnHeaderInfo Text="Safety" Tip="Resist, eHP, and mana safety status" />
