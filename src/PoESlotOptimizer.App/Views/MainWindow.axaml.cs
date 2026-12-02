@@ -1,0 +1,1016 @@
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using PoESlotOptimizer.App.ViewModels;
+using PoESlotOptimizer.Core.Models;
+using ScottPlot;
+
+namespace PoESlotOptimizer.App.Views;
+
+public partial class MainWindow : Window
+{
+    private const double DragDeadzoneDips = 6.0;
+    private bool _isLeftMouseDown;
+    private bool _isPanning;
+    private Avalonia.Point _pressPos;
+    private Avalonia.Point _lastDragPos;
+    private AxisLimits? _defaultLimits;
+    private double _lastNormalWidth = 1360;
+    private double _lastNormalHeight = 860;
+    private Avalonia.PixelPoint? _lastNormalPosition;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        Opened += OnWindowOpened;
+        Closing += OnWindowClosing;
+        PositionChanged += (_, _) => CaptureNormalBounds();
+        PropertyChanged += (_, args) =>
+        {
+            if (args.Property == WidthProperty || args.Property == HeightProperty || args.Property == WindowStateProperty)
+                CaptureNormalBounds();
+        };
+        KeyDown += OnWindowKeyDown;
+
+        // Disable ScottPlot's raw zero-deadzone mouse processor and handle chart input
+        // via tunneling handlers with a 6 DIP drag deadzone so clicks never jitter/snap.
+        FrontierPlot.UserInputProcessor.IsEnabled = false;
+        FrontierPlot.AddHandler(InputElement.PointerPressedEvent, OnFrontierPlotPointerPressed, RoutingStrategies.Tunnel);
+        FrontierPlot.AddHandler(InputElement.PointerMovedEvent, OnFrontierPlotPointerMoved, RoutingStrategies.Tunnel);
+        FrontierPlot.AddHandler(InputElement.PointerReleasedEvent, OnFrontierPlotPointerReleased, RoutingStrategies.Tunnel);
+        FrontierPlot.AddHandler(InputElement.PointerCaptureLostEvent, OnFrontierPlotPointerCaptureLost, RoutingStrategies.Tunnel);
+        FrontierPlot.AddHandler(InputElement.PointerWheelChangedEvent, OnFrontierPlotPointerWheelChanged, RoutingStrategies.Tunnel);
+
+        OptimizerFrontierPlot.UserInputProcessor.IsEnabled = false;
+        OptimizerFrontierPlot.AddHandler(InputElement.PointerPressedEvent, OnOptPlotPointerPressed, RoutingStrategies.Tunnel);
+
+        WireDesktopInputBehaviors();
+    }
+
+    private void WireDesktopInputBehaviors()
+    {
+        // Standard desktop search boxes: Enter / autocomplete pick / LostFocus commit immediately;
+        // Escape closes dropdown first, then clears the filter on second press.
+        ConfigureSearchAutoComplete(SkillFilterTextBox, () => (DataContext as MainViewModel)?.CommitSkillFilterNow(), () => (DataContext as MainViewModel)?.ClearSkillFilterCommand.Execute(null));
+        ConfigureSearchAutoComplete(PriceSearchTextBox, () => (DataContext as MainViewModel)?.CommitPriceSearchNow(), () => (DataContext as MainViewModel)?.ClearPriceSearchCommand.Execute(null));
+        ConfigureSearchAutoComplete(ArchetypePieceSearchBox, () => (DataContext as MainViewModel)?.CommitArchetypePieceInput(), () => (DataContext as MainViewModel)?.ClearArchetypePieceInputCommand.Execute(null));
+
+        // PoB Import input: press Enter to import immediately, Escape to clear
+        PoBImportTextBox.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Enter && DataContext is MainViewModel vm && vm.ImportPoBCharacterCommand.CanExecute(null))
+            {
+                vm.ImportPoBCharacterCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                if (!string.IsNullOrEmpty(PoBImportTextBox.Text))
+                {
+                    PoBImportTextBox.Text = "";
+                    e.Handled = true;
+                }
+                else
+                {
+                    FocusManager?.ClearFocus();
+                    e.Handled = true;
+                }
+            }
+        }, RoutingStrategies.Tunnel);
+
+        // Standard desktop numeric boxes: Select-All on focus, never clamp mid-typing,
+        // clamp + commit cleanly on Enter / LostFocus / Spin, and revert on Escape.
+        NumericUpDown[] numericControls =
+        [
+            MaxSkillsNumeric, MaxUniquesNumeric,
+            OptBudgetNumeric, OptRegretNumeric,
+            ShockEffectNumeric, WitherStacksNumeric,
+            BaselineIncDmgNumeric, BaselineIncSpeedNumeric, BaselineIncCritNumeric,
+            BaselineCritMultiNumeric, SlotTaxNumeric, ResistTaxNumeric, MaxBudgetNumeric
+        ];
+
+        foreach (var num in numericControls)
+        {
+            ConfigureNumericInput(num, onCommit: num == MaxBudgetNumeric
+                ? () => (DataContext as MainViewModel)?.CommitMaxBudgetNow()
+                : null);
+        }
+    }
+
+    private void ConfigureSearchAutoComplete(AutoCompleteBox box, Action commitNow, Action clearNow)
+    {
+        box.DropDownClosed += (_, _) =>
+        {
+            if (box.SelectedItem is not null)
+                commitNow();
+        };
+
+        box.LostFocus += (_, _) => commitNow();
+
+        box.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Enter && !box.IsDropDownOpen)
+            {
+                commitNow();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                if (box.IsDropDownOpen)
+                {
+                    box.IsDropDownOpen = false;
+                    e.Handled = true;
+                }
+                else if (!string.IsNullOrEmpty(box.Text))
+                {
+                    clearNow();
+                    e.Handled = true;
+                }
+                else
+                {
+                    FocusManager?.ClearFocus();
+                    e.Handled = true;
+                }
+            }
+        }, RoutingStrategies.Tunnel);
+    }
+
+    private void ConfigureNumericInput(NumericUpDown num, Action? onCommit)
+    {
+        decimal? lastCommitted = num.Value;
+
+        void CommitAndClamp()
+        {
+            decimal val = num.Value ?? lastCommitted ?? num.Minimum;
+            decimal clamped = Math.Clamp(val, num.Minimum, num.Maximum);
+            if (num.Value != clamped)
+                num.Value = clamped;
+            lastCommitted = clamped;
+            onCommit?.Invoke();
+        }
+
+        num.GotFocus += (_, _) =>
+        {
+            lastCommitted = num.Value ?? lastCommitted;
+            Dispatcher.UIThread.Post(() =>
+            {
+                var tb = num.GetVisualDescendants().OfType<TextBox>().FirstOrDefault();
+                tb?.SelectAll();
+            }, DispatcherPriority.Input);
+        };
+
+        num.LostFocus += (_, _) => CommitAndClamp();
+
+        num.Spinned += (_, _) =>
+        {
+            Dispatcher.UIThread.Post(CommitAndClamp, DispatcherPriority.Input);
+        };
+
+        num.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                CommitAndClamp();
+                FocusManager?.ClearFocus();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                if (lastCommitted.HasValue)
+                    num.Value = lastCommitted.Value;
+                onCommit?.Invoke();
+                FocusManager?.ClearFocus();
+                e.Handled = true;
+            }
+        }, RoutingStrategies.Tunnel);
+    }
+
+    private void FocusAndSelectAutoComplete(AutoCompleteBox box)
+    {
+        box.Focus();
+        Dispatcher.UIThread.Post(() =>
+        {
+            var tb = box.GetVisualDescendants().OfType<TextBox>().FirstOrDefault();
+            if (tb is not null)
+            {
+                tb.Focus();
+                tb.SelectAll();
+            }
+        }, DispatcherPriority.Input);
+    }
+
+    private void CaptureNormalBounds()
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (Width >= MinWidth && !double.IsNaN(Width)) _lastNormalWidth = Width;
+        if (Height >= MinHeight && !double.IsNaN(Height)) _lastNormalHeight = Height;
+        _lastNormalPosition = Position;
+    }
+
+    private void OnWindowClosing(object? sender, WindowClosingEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        CaptureNormalBounds();
+        var prefs = vm.Preferences;
+        prefs.WindowWidth = Math.Round(_lastNormalWidth);
+        prefs.WindowHeight = Math.Round(_lastNormalHeight);
+        if (_lastNormalPosition is { } pos)
+        {
+            prefs.WindowX = pos.X;
+            prefs.WindowY = pos.Y;
+        }
+        prefs.WindowMaximized = WindowState == WindowState.Maximized;
+        prefs.Save();
+    }
+
+    private async void OnWindowOpened(object? sender, EventArgs e)
+    {
+        // Restore saved window bounds clamped safely onto attached monitors (handles unplugged displays & DPI changes)
+        var monitors = Screens.All
+            .OrderByDescending(s => s.IsPrimary)
+            .Select(s => (s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height, s.Scaling))
+            .ToList();
+
+        var prefs = (DataContext as MainViewModel)?.Preferences;
+        var resolved = PoESlotOptimizer.App.Services.UiPreferences.ResolveClampedWindowBounds(
+            prefs?.WindowWidth, prefs?.WindowHeight, prefs?.WindowX, prefs?.WindowY,
+            MinWidth, MinHeight, monitors);
+
+        Width = resolved.Width;
+        Height = resolved.Height;
+        _lastNormalWidth = resolved.Width;
+        _lastNormalHeight = resolved.Height;
+        if (resolved.UseSavedPosition)
+        {
+            Position = new Avalonia.PixelPoint(resolved.X, resolved.Y);
+            _lastNormalPosition = Position;
+        }
+        if (prefs?.WindowMaximized == true)
+            WindowState = WindowState.Maximized;
+
+        if (DataContext is MainViewModel vm)
+        {
+            vm.ChartNeedsRefresh += UpdateFrontierPlot;
+            vm.OptimizerChartNeedsRefresh += UpdateOptimizerFrontierPlot;
+            vm.ThemeChanged += _ =>
+            {
+                UpdateFrontierPlot(resetLimits: false);
+                UpdateOptimizerFrontierPlot(resetLimits: false);
+            };
+            UpdateFrontierPlot(resetLimits: true);
+            UpdateOptimizerFrontierPlot(resetLimits: true);
+            await vm.InitializeAsync();
+        }
+    }
+
+    private static void OpenExternalUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = url,
+                UseShellExecute = true
+            });
+        }
+        catch { }
+    }
+
+    private void OnOpenUpdateReleaseClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            OpenExternalUrl(vm.LatestReleaseUrl);
+    }
+
+    private void OnOpenGitHubClicked(object? sender, RoutedEventArgs e)
+        => OpenExternalUrl(PoESlotOptimizer.Core.Services.UpdateCheckerService.RepoUrl);
+
+    private void OnReportIssueClicked(object? sender, RoutedEventArgs e)
+        => OpenExternalUrl(PoESlotOptimizer.Core.Services.UpdateCheckerService.IssuesUrl);
+
+    private void OnOpenDataFolderClicked(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            string dir = PoESlotOptimizer.App.Services.UiPreferences.DataDirectoryPath;
+            Directory.CreateDirectory(dir);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = dir,
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex)
+        {
+            if (DataContext is MainViewModel vm)
+                vm.StatusMessage = $"Could not open data folder: {ex.Message}";
+        }
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (DataContext is not MainViewModel) return;
+        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control)) return;
+
+        if (e.Key == Key.F)
+        {
+            var target = MainTabs.SelectedIndex switch
+            {
+                1 => PriceSearchTextBox,
+                _ => ArchetypePieceSearchBox
+            };
+            FocusAndSelectAutoComplete(target);
+            e.Handled = true;
+        }
+    }
+
+    private void OnAddArchetypeChipClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ArchetypeChip chip } && DataContext is MainViewModel vm)
+            vm.AddChipToWorkbench(chip);
+    }
+
+    private void OnRemoveArchetypeChipClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ArchetypeChip chip } && DataContext is MainViewModel vm)
+            vm.RemoveChipFromWorkbench(chip);
+    }
+
+    private void OnCommitArchetypePieceClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel vm)
+            vm.CommitArchetypePieceInput();
+    }
+
+    private void OnSelectClusterStarterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DiscoveredArchetypeCluster cluster } && DataContext is MainViewModel vm)
+            vm.LoadClusterIntoWorkbench(cluster);
+    }
+
+    private async void OnDraftFromClusterClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: DiscoveredArchetypeCluster cluster } && DataContext is MainViewModel vm)
+            await vm.DraftFromClusterAsync(cluster);
+    }
+
+    private void OnToggleOptimizerChipClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: OptimizerToggleChip chip } && DataContext is MainViewModel vm)
+            vm.ToggleOptimizerChip(chip);
+    }
+
+    private async void OnToggleApplyPerturbationClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: BuildPerturbation p } && DataContext is MainViewModel vm)
+            await vm.ToggleApplyPerturbationAsync(p);
+    }
+
+    private static async Task FlashCopiedFeedbackAsync(Button? btn, string originalLabel)
+    {
+        if (btn is null) return;
+        btn.Content = "Copied";
+        await Task.Delay(1600);
+        if (Equals(btn.Content, "Copied"))
+            btn.Content = originalLabel;
+    }
+
+    private async void OnCopyShoppingListClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || !vm.HasActiveDiffs) return;
+        try
+        {
+            string? text = vm.BuildActiveShoppingChecklistText();
+            if (!string.IsNullOrWhiteSpace(text) && Clipboard is not null)
+            {
+                await Clipboard.SetTextAsync(text);
+                vm.StatusMessage = "Copied shopping and respec checklist.";
+                _ = FlashCopiedFeedbackAsync(sender as Button, "Copy Shopping List");
+            }
+            else
+            {
+                vm.StatusMessage = "No active character diff to copy.";
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"Copy shopping list failed: {ex.Message}";
+        }
+    }
+
+    private async void OnCopyOptimizedPoBCodeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || !vm.HasImportedCharacter) return;
+        try
+        {
+            vm.StatusMessage = "Generating Path of Building import code...";
+            string? code = await vm.GenerateOptimizedPoBCodeAsync();
+            if (!string.IsNullOrWhiteSpace(code) && Clipboard is not null)
+            {
+                await Clipboard.SetTextAsync(code);
+                vm.StatusMessage = "Copied optimized Path of Building code.";
+                _ = FlashCopiedFeedbackAsync(sender as Button, "Copy PoB Code");
+            }
+            else
+            {
+                vm.StatusMessage = "Could not generate Path of Building code.";
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"Copy PoB code failed: {ex.Message}";
+        }
+    }
+
+    private async void OnCopyPoBCodeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel vm || vm.SelectedBuild is null) return;
+        try
+        {
+            vm.StatusMessage = $"Generating Path of Building code for {vm.SelectedBuild.SkillName}...";
+            string? code = await vm.GeneratePoBExportCodeAsync(vm.SelectedBuild);
+            if (!string.IsNullOrWhiteSpace(code) && Clipboard is not null)
+            {
+                await Clipboard.SetTextAsync(code);
+                vm.StatusMessage = $"Copied Path of Building code for {vm.SelectedBuild.SkillName} ({vm.SelectedBuild.BudgetTierLabel}).";
+                _ = FlashCopiedFeedbackAsync(sender as Button, "Copy PoB Code");
+            }
+            else
+            {
+                vm.StatusMessage = "Could not generate Path of Building code for this build.";
+            }
+        }
+        catch (Exception ex)
+        {
+            vm.StatusMessage = $"Copy PoB code failed: {ex.Message}";
+        }
+    }
+
+    private Pixel ToPlotPixel(Avalonia.Point pos)
+    {
+        var fig = FrontierPlot.Plot.LastRender.FigureRect;
+        double boundsW = FrontierPlot.Bounds.Width;
+        double boundsH = FrontierPlot.Bounds.Height;
+        if (fig.Width > 0 && fig.Height > 0 && boundsW > 0 && boundsH > 0)
+        {
+            return new Pixel(
+                (float)(pos.X * (fig.Width / boundsW)),
+                (float)(pos.Y * (fig.Height / boundsH)));
+        }
+
+        double renderScale = VisualRoot?.RenderScaling ?? 1.0;
+        return new Pixel((float)(pos.X * renderScale), (float)(pos.Y * renderScale));
+    }
+
+    private void ResetFrontierView()
+    {
+        _isLeftMouseDown = false;
+        _isPanning = false;
+        FrontierPlot.Cursor = Cursor.Default;
+        if (_defaultLimits is { } def)
+        {
+            FrontierPlot.Plot.Axes.SetLimits(def);
+            FrontierPlot.Refresh();
+        }
+        else
+        {
+            UpdateFrontierPlot(resetLimits: true);
+        }
+    }
+
+    private void OnFrontierPlotPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        // Clicking the chart clears focus from any active text/number box so edits commit cleanly
+        FocusManager?.ClearFocus();
+
+        var props = e.GetCurrentPoint(FrontierPlot).Properties;
+
+        // Middle-click or double left-click cleanly resets zoom/pan to default Dual Pareto bounds
+        if (props.IsMiddleButtonPressed || (props.IsLeftButtonPressed && e.ClickCount >= 2))
+        {
+            ResetFrontierView();
+            e.Handled = true;
+            return;
+        }
+
+        if (!props.IsLeftButtonPressed) return;
+
+        _pressPos = e.GetPosition(FrontierPlot);
+        _lastDragPos = _pressPos;
+        _isLeftMouseDown = true;
+        _isPanning = false;
+        e.Pointer.Capture(FrontierPlot);
+        e.Handled = true;
+    }
+
+    private void OnFrontierPlotPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_isLeftMouseDown) return;
+
+        var pos = e.GetPosition(FrontierPlot);
+        if (!_isPanning)
+        {
+            double dx = pos.X - _pressPos.X;
+            double dy = pos.Y - _pressPos.Y;
+            if (dx * dx + dy * dy < DragDeadzoneDips * DragDeadzoneDips)
+                return;
+
+            // Crossed the 6 DIP deadzone: anchor pan at current cursor to avoid any initial jump
+            _isPanning = true;
+            _lastDragPos = pos;
+            FrontierPlot.Cursor = new Cursor(StandardCursorType.SizeAll);
+            e.Handled = true;
+            return;
+        }
+
+        var cPrev = FrontierPlot.Plot.GetCoordinates(ToPlotPixel(_lastDragPos));
+        var cCurr = FrontierPlot.Plot.GetCoordinates(ToPlotPixel(pos));
+        double deltaX = cPrev.X - cCurr.X;
+        double deltaY = cPrev.Y - cCurr.Y;
+        if (double.IsFinite(deltaX) && double.IsFinite(deltaY))
+        {
+            var lim = FrontierPlot.Plot.Axes.GetLimits();
+            FrontierPlot.Plot.Axes.SetLimits(
+                lim.Left + deltaX, lim.Right + deltaX,
+                lim.Bottom + deltaY, lim.Top + deltaY);
+            FrontierPlot.Refresh();
+        }
+
+        _lastDragPos = pos;
+        e.Handled = true;
+    }
+
+    private void OnFrontierPlotPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_isLeftMouseDown) return;
+
+        bool wasPanning = _isPanning;
+        _isLeftMouseDown = false;
+        _isPanning = false;
+        FrontierPlot.Cursor = Cursor.Default;
+        if (e.Pointer.Captured == FrontierPlot)
+            e.Pointer.Capture(null);
+
+        // Only fire dot selection when the pointer stayed inside the 6 DIP deadzone
+        if (!wasPanning)
+            SelectNearestBuildAt(e.GetPosition(FrontierPlot));
+
+        e.Handled = true;
+    }
+
+    private void OnFrontierPlotPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        _isLeftMouseDown = false;
+        _isPanning = false;
+        FrontierPlot.Cursor = Cursor.Default;
+    }
+
+    private void OnFrontierPlotPointerWheelChanged(object? sender, PointerWheelEventArgs e)
+    {
+        if (Math.Abs(e.Delta.Y) < 1e-6) return;
+
+        var lim = FrontierPlot.Plot.Axes.GetLimits();
+        double curXSpan = Math.Max(1e-6, lim.Right - lim.Left);
+        double curYSpan = Math.Max(1e-6, lim.Top - lim.Bottom);
+
+        double zoomFactor = e.Delta.Y > 0 ? 0.85 : (1.0 / 0.85);
+        double newXSpan = Math.Clamp(curXSpan * zoomFactor, 0.08, 16.0);
+        double newYSpan = Math.Clamp(curYSpan * zoomFactor, 0.20, 10.0);
+
+        var c = FrontierPlot.Plot.GetCoordinates(ToPlotPixel(e.GetPosition(FrontierPlot)));
+        double fx = double.IsFinite(c.X) ? Math.Clamp((c.X - lim.Left) / curXSpan, 0.0, 1.0) : 0.5;
+        double fy = double.IsFinite(c.Y) ? Math.Clamp((c.Y - lim.Bottom) / curYSpan, 0.0, 1.0) : 0.5;
+
+        double anchorX = lim.Left + fx * curXSpan;
+        double anchorY = lim.Bottom + fy * curYSpan;
+        double left = anchorX - fx * newXSpan;
+        double bottom = anchorY - fy * newYSpan;
+
+        FrontierPlot.Plot.Axes.SetLimits(left, left + newXSpan, bottom, bottom + newYSpan);
+        FrontierPlot.Refresh();
+        e.Handled = true;
+    }
+
+    private void SelectNearestBuildAt(Avalonia.Point pos)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var builds = vm.CurrentDisplayedBuilds;
+        if (builds.Count == 0) return;
+
+        var mode = vm.ActiveFrontierAxisMode;
+        var coords = FrontierPlot.Plot.GetCoordinates(ToPlotPixel(pos));
+        var limits = FrontierPlot.Plot.Axes.GetLimits();
+        double xSpan = Math.Max(1e-6, limits.Right - limits.Left);
+        double ySpan = Math.Max(1e-6, limits.Top - limits.Bottom);
+
+        EvaluatedBuild? nearest = null;
+        double bestDist = double.MaxValue;
+
+        foreach (var b in builds)
+        {
+            double bx = GetChartX(b, mode);
+            double by = GetChartY(b, mode);
+            double dx = (bx - coords.X) / xSpan;
+            double dy = (by - coords.Y) / ySpan;
+            double d = dx * dx + dy * dy;
+            if (d < bestDist)
+            {
+                bestDist = d;
+                nearest = b;
+            }
+        }
+
+        if (nearest is not null && bestDist < 0.06 * 0.06)
+            vm.SelectedBuild = nearest;
+    }
+
+    private static double GetChartX(EvaluatedBuild b, FrontierAxisMode mode) => mode switch
+    {
+        FrontierAxisMode.AllRounder or FrontierAxisMode.ChillMapper or FrontierAxisMode.DpsVsCost =>
+            Math.Log10(Math.Max(10.0, b.TotalCostChaos)),
+        FrontierAxisMode.DpsVsEhp =>
+            Math.Log10(Math.Max(0.1, b.SurvivabilityScore > 0 ? b.SurvivabilityScore : (b.EffectiveHealthPool > 0 ? b.EffectiveHealthPool / 36_000.0 : Math.Max(0.1, b.Life * 3.0 / 36_000.0)))),
+        _ => b.ScalingEfficiency
+    };
+
+    private static double GetChartY(EvaluatedBuild b, FrontierAxisMode mode) => mode switch
+    {
+        FrontierAxisMode.AllRounder => Math.Log10(Math.Max(1000.0, b.AllRounderScore)),
+        FrontierAxisMode.ChillMapper => b.MapperScore,
+        FrontierAxisMode.DpsVsCost or FrontierAxisMode.DpsVsEhp => Math.Log10(Math.Max(1000.0, b.EffectiveDps)),
+        _ => Math.Log10(Math.Max(10.0, b.DpsPerChaos))
+    };
+
+    private void StylePlotForTheme(bool isDark)
+    {
+        var plot = FrontierPlot.Plot;
+        if (isDark)
+        {
+            plot.FigureBackground.Color = Color.FromHex("#161920");
+            plot.DataBackground.Color = Color.FromHex("#12151B");
+            plot.Axes.Color(Color.FromHex("#939CAE"));
+            plot.Grid.MajorLineColor = Color.FromHex("#222733");
+            plot.Legend.BackgroundColor = Color.FromHex("#1B1F28");
+            plot.Legend.OutlineColor = Color.FromHex("#2D3443");
+            plot.Legend.FontColor = Color.FromHex("#ECEEF2");
+        }
+        else
+        {
+            plot.FigureBackground.Color = Color.FromHex("#FFFFFF");
+            plot.DataBackground.Color = Color.FromHex("#F6F7F9");
+            plot.Axes.Color(Color.FromHex("#3F4858"));
+            plot.Grid.MajorLineColor = Color.FromHex("#E2E6EE");
+            plot.Legend.BackgroundColor = Color.FromHex("#FFFFFF");
+            plot.Legend.OutlineColor = Color.FromHex("#D5DBE5");
+            plot.Legend.FontColor = Color.FromHex("#1A1E26");
+        }
+        plot.Legend.FontSize = 11;
+    }
+
+    private void UpdateFrontierPlot(bool resetLimits)
+    {
+        if (DataContext is not MainViewModel vm) return;
+
+        var plot = FrontierPlot.Plot;
+        var prevLimits = plot.Axes.GetLimits();
+        bool preserveViewport = !resetLimits
+            && _defaultLimits.HasValue
+            && prevLimits.HasArea
+            && double.IsFinite(prevLimits.Left)
+            && double.IsFinite(prevLimits.Right)
+            && double.IsFinite(prevLimits.Bottom)
+            && double.IsFinite(prevLimits.Top);
+
+        plot.Clear();
+        bool isDark = vm.IsDarkTheme;
+        var mode = vm.ActiveFrontierAxisMode;
+        StylePlotForTheme(isDark);
+
+        if (mode == FrontierAxisMode.AllRounder)
+        {
+            plot.XLabel("Effective Cost (Chaos, log — lower is cheaper)");
+            plot.YLabel("All-Rounder Score (DPS × Clear × Ease, log)");
+            plot.Axes.Bottom.SetTicks([1.0, 1.7, 2.3, 3.0, 3.7, 4.3], ["10c", "50c", "200c", "1k c", "5k c", "20k c"]);
+            plot.Axes.Left.SetTicks([4.0, 4.7, 5.3, 6.0, 6.7, 7.3], ["10k", "50k", "200k", "1M", "5M", "20M"]);
+        }
+        else if (mode == FrontierAxisMode.ChillMapper)
+        {
+            plot.XLabel("Effective Cost (Chaos, log — lower is cheaper)");
+            plot.YLabel("Chill Mapper Score (Clear × Ease × Map DPS)");
+            plot.Axes.Bottom.SetTicks([1.0, 1.7, 2.3, 3.0, 3.7, 4.3], ["10c", "50c", "200c", "1k c", "5k c", "20k c"]);
+        }
+        else if (mode == FrontierAxisMode.DpsVsCost)
+        {
+            plot.XLabel("Effective Cost (Chaos, log — lower is cheaper)");
+            plot.YLabel("Adjusted Boss DPS (log — higher is better)");
+            plot.Axes.Bottom.SetTicks([1.0, 1.7, 2.3, 3.0, 3.7, 4.3], ["10c", "50c", "200c", "1k c", "5k c", "20k c"]);
+            plot.Axes.Left.SetTicks([4.0, 4.7, 5.3, 6.0, 6.7, 7.3], ["10k", "50k", "200k", "1M", "5M", "20M"]);
+        }
+        else if (mode == FrontierAxisMode.DpsVsEhp)
+        {
+            plot.XLabel("Survivability Index (Max-Hit Floor × Bounded Avoidance × Recovery, log)");
+            plot.YLabel("Adjusted Full DPS (log — higher is better)");
+            plot.Axes.Bottom.SetTicks([-0.52, -0.30, 0.0, 0.30, 0.50, 0.70, 1.0], ["0.3x", "0.5x", "1.0x", "2.0x", "3.2x", "5.0x", "10x"]);
+            plot.Axes.Left.SetTicks([4.0, 4.7, 5.3, 6.0, 6.7, 7.3], ["10k", "50k", "200k", "1M", "5M", "20M"]);
+        }
+        else
+        {
+            plot.XLabel("Scaling Efficiency (higher = faster scaling per cost)");
+            plot.YLabel("Max Scaling (DPS / c)");
+            plot.Axes.Left.SetTicks([2, 3, 4, 5, 6], ["100", "1k", "10k", "100k", "1M"]);
+        }
+
+        var builds = vm.CurrentDisplayedBuilds;
+        if (builds.Count == 0)
+        {
+            _defaultLimits = mode switch
+            {
+                FrontierAxisMode.AllRounder or FrontierAxisMode.DpsVsCost => new AxisLimits(1.0, 4.0, 4.0, 7.0),
+                FrontierAxisMode.ChillMapper => new AxisLimits(1.0, 4.0, 20.0, 100.0),
+                FrontierAxisMode.DpsVsEhp => new AxisLimits(-0.5, 0.9, 4.0, 7.0),
+                _ => new AxisLimits(0.0, 3.0, 2.0, 5.5)
+            };
+            plot.Axes.SetLimits(_defaultLimits.Value);
+            var lim0 = _defaultLimits.Value;
+            var hint = plot.Add.Text("1. Refresh Prices  →  2. Click 'Draft Builds'  →  Select any dot & Copy PoB Code",
+                (lim0.Left + lim0.Right) * 0.5, (lim0.Bottom + lim0.Top) * 0.5);
+            hint.LabelAlignment = Alignment.MiddleCenter;
+            hint.LabelFontSize = 12.5f;
+            hint.LabelFontColor = isDark ? Color.FromHex("#8590A3") : Color.FromHex("#64748B");
+            FrontierPlot.Refresh();
+            return;
+        }
+
+        var feasibleOther = builds.Where(b => !b.IsParetoOptimal && b.IsFeasible).ToList();
+        var warningBuilds = builds.Where(b => !b.IsParetoOptimal && !b.IsFeasible).ToList();
+        var pareto = builds.Where(b => b.IsParetoOptimal).OrderBy(b => GetChartX(b, mode)).ToList();
+
+        if (warningBuilds.Count > 0)
+        {
+            var warnSc = plot.Add.ScatterPoints(
+                warningBuilds.Select(b => GetChartX(b, mode)).ToArray(),
+                warningBuilds.Select(b => GetChartY(b, mode)).ToArray(),
+                Color.FromHex(isDark ? "#9E5B5B" : "#C2410C"));
+            warnSc.MarkerSize = 5.5f;
+            warnSc.MarkerShape = MarkerShape.OpenTriangleUp;
+            warnSc.LegendText = "Warnings (Fragile/Res)";
+        }
+
+        if (feasibleOther.Count > 0)
+        {
+            // Bucket non-frontier feasible builds into High Clear (>= 65) vs Standard Clear so clear pops visually!
+            var highClear = feasibleOther.Where(b => b.ClearScore >= 65).ToList();
+            var lowClear = feasibleOther.Where(b => b.ClearScore < 65).ToList();
+            if (lowClear.Count > 0)
+            {
+                var scLow = plot.Add.ScatterPoints(
+                    lowClear.Select(b => GetChartX(b, mode)).ToArray(),
+                    lowClear.Select(b => GetChartY(b, mode)).ToArray(),
+                    Color.FromHex(isDark ? "#4A5568" : "#94A3B8"));
+                scLow.MarkerSize = 5.5f;
+                scLow.LegendText = "Feasible (Lower Clear)";
+            }
+            if (highClear.Count > 0)
+            {
+                var scHigh = plot.Add.ScatterPoints(
+                    highClear.Select(b => GetChartX(b, mode)).ToArray(),
+                    highClear.Select(b => GetChartY(b, mode)).ToArray(),
+                    Color.FromHex(isDark ? "#5E9EA0" : "#0F766E"));
+                scHigh.MarkerSize = 7.5f;
+                scHigh.LegendText = "Feasible (High Clear)";
+            }
+        }
+
+        if (pareto.Count > 0)
+        {
+            var line = plot.Add.Scatter(
+                pareto.Select(b => GetChartX(b, mode)).ToArray(),
+                pareto.Select(b => GetChartY(b, mode)).ToArray(),
+                Color.FromHex(isDark ? "#EAE2D2" : "#20242E"));
+            line.LineWidth = 2.2f;
+            line.MarkerSize = 9.5f;
+            line.LegendText = $"{vm.SelectedChartAxisMode} Best Value";
+        }
+
+        if (vm.SelectedBuild is not null)
+        {
+            var sel = plot.Add.ScatterPoints(
+                new double[] { GetChartX(vm.SelectedBuild, mode) },
+                new double[] { GetChartY(vm.SelectedBuild, mode) },
+                Color.FromHex(isDark ? "#6CD4CE" : "#0284C7"));
+            sel.MarkerShape = MarkerShape.OpenCircle;
+            sel.MarkerSize = 14f;
+            sel.MarkerLineWidth = 2.5f;
+            sel.LegendText = vm.SelectedBuild.SkillDisplayName;
+        }
+
+        // Park legend opposite the Pareto frontier corner so it never covers winners
+        plot.Legend.Alignment = mode is FrontierAxisMode.AllRounder or FrontierAxisMode.ChillMapper or FrontierAxisMode.DpsVsCost
+            ? Alignment.LowerRight
+            : Alignment.LowerLeft;
+        plot.Axes.AutoScale();
+
+        var lim = plot.Axes.GetLimits();
+        double padX = Math.Max(0.15, (lim.Right - lim.Left) * 0.08);
+        double padY = Math.Max(mode == FrontierAxisMode.ChillMapper ? 5.0 : 0.20, (lim.Top - lim.Bottom) * 0.10);
+        double xMin = mode == FrontierAxisMode.ScalingVsDpsPerChaos ? Math.Max(0.0, lim.Left - padX) : lim.Left - padX;
+        double xMax = lim.Right + padX;
+        double yMin = lim.Bottom - padY;
+        double yMax = lim.Top + padY;
+        _defaultLimits = new AxisLimits(xMin, xMax, yMin, yMax);
+
+        plot.Axes.SetLimits(preserveViewport ? prevLimits : _defaultLimits.Value);
+        FrontierPlot.Refresh();
+    }
+
+    private static double GetOptChartX(double chaosCost) =>
+        Math.Log10(Math.Max(1.0, chaosCost + 1.0));
+
+    private static double GetOptChartY(double dps) =>
+        Math.Log10(Math.Max(1000.0, dps));
+
+    private Pixel ToOptPlotPixel(Avalonia.Point pos)
+    {
+        var fig = OptimizerFrontierPlot.Plot.LastRender.FigureRect;
+        double boundsW = OptimizerFrontierPlot.Bounds.Width;
+        double boundsH = OptimizerFrontierPlot.Bounds.Height;
+        if (fig.Width > 0 && fig.Height > 0 && boundsW > 0 && boundsH > 0)
+        {
+            return new Pixel(
+                (float)(pos.X * (fig.Width / boundsW)),
+                (float)(pos.Y * (fig.Height / boundsH)));
+        }
+        double renderScale = VisualRoot?.RenderScaling ?? 1.0;
+        return new Pixel((float)(pos.X * renderScale), (float)(pos.Y * renderScale));
+    }
+
+    private void OnOptPlotPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        FocusManager?.ClearFocus();
+        if (DataContext is not MainViewModel vm) return;
+        var sugs = vm.OptimizerSuggestions;
+        if (sugs.Count == 0) return;
+
+        var coords = OptimizerFrontierPlot.Plot.GetCoordinates(ToOptPlotPixel(e.GetPosition(OptimizerFrontierPlot)));
+        var limits = OptimizerFrontierPlot.Plot.Axes.GetLimits();
+        double xSpan = Math.Max(1e-6, limits.Right - limits.Left);
+        double ySpan = Math.Max(1e-6, limits.Top - limits.Bottom);
+
+        BuildPerturbation? nearest = null;
+        double bestDist = double.MaxValue;
+        foreach (var s in sugs)
+        {
+            double dx = (GetOptChartX(s.ChaosCost) - coords.X) / xSpan;
+            double dy = (GetOptChartY(s.NewDps) - coords.Y) / ySpan;
+            double d = dx * dx + dy * dy;
+            if (d < bestDist)
+            {
+                bestDist = d;
+                nearest = s;
+            }
+        }
+        if (nearest is not null && bestDist < 0.08 * 0.08)
+        {
+            if (!vm.FilteredOptimizerSuggestions.Contains(nearest))
+                vm.SetOptFilterModeCommand.Execute("All");
+            vm.SelectedOptimizerSuggestion = nearest;
+        }
+    }
+
+    private void StyleOptPlotForTheme(bool isDark)
+    {
+        var plot = OptimizerFrontierPlot.Plot;
+        if (isDark)
+        {
+            plot.FigureBackground.Color = Color.FromHex("#161920");
+            plot.DataBackground.Color = Color.FromHex("#12151B");
+            plot.Axes.Color(Color.FromHex("#939CAE"));
+            plot.Grid.MajorLineColor = Color.FromHex("#222733");
+            plot.Legend.BackgroundColor = Color.FromHex("#1B1F28");
+            plot.Legend.OutlineColor = Color.FromHex("#2D3443");
+            plot.Legend.FontColor = Color.FromHex("#ECEEF2");
+        }
+        else
+        {
+            plot.FigureBackground.Color = Color.FromHex("#FFFFFF");
+            plot.DataBackground.Color = Color.FromHex("#F6F7F9");
+            plot.Axes.Color(Color.FromHex("#3F4858"));
+            plot.Grid.MajorLineColor = Color.FromHex("#E2E6EE");
+            plot.Legend.BackgroundColor = Color.FromHex("#FFFFFF");
+            plot.Legend.OutlineColor = Color.FromHex("#D5DBE5");
+            plot.Legend.FontColor = Color.FromHex("#1A1E26");
+        }
+        plot.Legend.FontSize = 10.5f;
+    }
+
+    private void UpdateOptimizerFrontierPlot(bool resetLimits)
+    {
+        if (DataContext is not MainViewModel vm) return;
+        var plot = OptimizerFrontierPlot.Plot;
+        plot.Clear();
+        bool isDark = vm.IsDarkTheme;
+        StyleOptPlotForTheme(isDark);
+
+        plot.XLabel("Upgrade Cost (Chaos, log — left is free/cheaper)");
+        plot.YLabel("PoB Full DPS (log — higher is stronger)");
+        plot.Axes.Bottom.SetTicks(
+            [0.0, 1.04, 1.71, 2.30, 3.00, 3.70, 4.30],
+            ["Free", "10c", "50c", "200c", "1k c", "5k c", "20k c"]);
+        plot.Axes.Left.SetTicks(
+            [4.0, 4.7, 5.3, 6.0, 6.7, 7.3, 8.0],
+            ["10k", "50k", "200k", "1M", "5M", "20M", "100M"]);
+
+        var baseEv = vm.OptBaselineEval;
+        var sugs = vm.OptimizerSuggestions;
+        if (baseEv is null || baseEv.CombinedDps <= 0 || sugs.Count == 0)
+        {
+            plot.Axes.SetLimits(-0.2, 3.5, 4.5, 7.5);
+            string msg = baseEv is { CombinedDps: > 0 }
+                ? "Unlock slots above and click Optimize Build to plot Best Value upgrades"
+                : "Import a PoB build or click Refine on any build in Build Finder";
+            var hint = plot.Add.Text(msg, 1.65, 6.0);
+            hint.LabelAlignment = Alignment.MiddleCenter;
+            hint.LabelFontSize = 11.5f;
+            hint.LabelFontColor = isDark ? Color.FromHex("#8590A3") : Color.FromHex("#64748B");
+            OptimizerFrontierPlot.Refresh();
+            return;
+        }
+
+        double baseX = GetOptChartX(0.0);
+        double baseY = GetOptChartY(baseEv.CombinedDps);
+
+        var safeOther = sugs.Where(s => !s.IsParetoOptimal && !s.NeedsRebalance).ToList();
+        var rebalanceOther = sugs.Where(s => !s.IsParetoOptimal && s.NeedsRebalance).ToList();
+        var pareto = sugs.Where(s => s.IsParetoOptimal)
+            .OrderBy(s => GetOptChartX(s.ChaosCost))
+            .ThenBy(s => s.NewDps)
+            .ToList();
+
+        if (rebalanceOther.Count > 0)
+        {
+            var rbSc = plot.Add.ScatterPoints(
+                rebalanceOther.Select(s => GetOptChartX(s.ChaosCost)).ToArray(),
+                rebalanceOther.Select(s => GetOptChartY(s.NewDps)).ToArray(),
+                Color.FromHex(isDark ? "#D97706" : "#B45309"));
+            rbSc.MarkerSize = 6.5f;
+            rbSc.MarkerShape = MarkerShape.OpenTriangleUp;
+            rbSc.LegendText = "Needs Res/eHP Rebalance";
+        }
+
+        if (safeOther.Count > 0)
+        {
+            var safeSc = plot.Add.ScatterPoints(
+                safeOther.Select(s => GetOptChartX(s.ChaosCost)).ToArray(),
+                safeOther.Select(s => GetOptChartY(s.NewDps)).ToArray(),
+                Color.FromHex(isDark ? "#5E9EA0" : "#0F766E"));
+            safeSc.MarkerSize = 7.0f;
+            safeSc.LegendText = "Safe Upgrades";
+        }
+
+        if (pareto.Count > 0)
+        {
+            var px = new List<double> { baseX };
+            var py = new List<double> { baseY };
+            foreach (var p in pareto)
+            {
+                px.Add(GetOptChartX(p.ChaosCost));
+                py.Add(GetOptChartY(p.NewDps));
+            }
+            var line = plot.Add.Scatter(px.ToArray(), py.ToArray(), Color.FromHex(isDark ? "#F5C451" : "#B45309"));
+            line.LineWidth = 2.2f;
+            line.MarkerSize = 9.0f;
+            line.LegendText = "Best Value";
+        }
+
+        // Baseline marker (Cyan Diamond at Free / 0c)
+        var basePt = plot.Add.ScatterPoints(
+            new double[] { baseX },
+            new double[] { baseY },
+            Color.FromHex(isDark ? "#38BDF8" : "#0284C7"));
+        basePt.MarkerShape = MarkerShape.FilledDiamond;
+        basePt.MarkerSize = 11.5f;
+        basePt.LegendText = "Current Baseline";
+
+        if (vm.SelectedOptimizerSuggestion is { } sel)
+        {
+            var ring = plot.Add.ScatterPoints(
+                new double[] { GetOptChartX(sel.ChaosCost) },
+                new double[] { GetOptChartY(sel.NewDps) },
+                Color.FromHex(isDark ? "#6CD4CE" : "#0284C7"));
+            ring.MarkerShape = MarkerShape.OpenCircle;
+            ring.MarkerSize = 14.5f;
+            ring.MarkerLineWidth = 2.5f;
+            ring.LegendText = $"{sel.DeltaDpsDisplay} ({sel.CostDisplay})";
+        }
+
+        plot.Legend.Alignment = Alignment.LowerRight;
+        plot.Axes.AutoScale();
+        var lim = plot.Axes.GetLimits();
+        double padX = Math.Max(0.25, (lim.Right - lim.Left) * 0.10);
+        double padY = Math.Max(0.08, (lim.Top - lim.Bottom) * 0.14);
+        plot.Axes.SetLimits(Math.Min(-0.15, lim.Left - padX), lim.Right + padX, lim.Bottom - padY, lim.Top + padY);
+        OptimizerFrontierPlot.Refresh();
+    }
+}

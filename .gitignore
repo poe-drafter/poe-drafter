@@ -1,0 +1,11 @@
+bin/
+obj/
+dist/
+.nuget/
+.tools/
+data/pob-repo/
+*.db
+*.db-wal
+*.db-shm
+.vs/
+*.user

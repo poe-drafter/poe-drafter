@@ -1,0 +1,572 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:svc="using:PoESlotOptimizer.App.Services"
+             x:Class="PoESlotOptimizer.App.App"
+             RequestedThemeVariant="Dark">
+
+  <Application.DataTemplates>
+    <DataTemplate DataType="{x:Type svc:ColumnHeaderInfo}" x:DataType="svc:ColumnHeaderInfo">
+      <TextBlock Text="{Binding Text}" ToolTip.Tip="{Binding Tip}" />
+    </DataTemplate>
+  </Application.DataTemplates>
+
+  <!-- Late-2026 Neutral Matte Charcoal + Tabula Linen semantic ThemeDictionaries (Dark + Light) -->
+  <Application.Resources>
+    <ResourceDictionary>
+      <!-- Crisp Monochrome Vector Icons (theme-reactive across Dark & Light) -->
+      <StreamGeometry x:Key="IconLockGeo">M12 2C9.24 2 7 4.24 7 7V10H6C4.9 10 4 10.9 4 12V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V12C20 10.9 19.1 10 18 10H17V7C17 4.24 14.76 2 12 2ZM9 7C9 5.34 10.34 4 12 4C13.66 4 15 5.34 15 7V10H9V7Z</StreamGeometry>
+      <StreamGeometry x:Key="IconUnlockGeo">M18 10H9V7C9 5.34 10.34 4 12 4C13.45 4 14.66 5.03 14.94 6.4H16.96C16.65 3.92 14.55 2 12 2C9.24 2 7 4.24 7 7V10H6C4.9 10 4 10.9 4 12V20C4 21.1 4.9 22 6 22H18C19.1 22 20 21.1 20 20V12C20 10.9 19.1 10 18 10Z</StreamGeometry>
+      <StreamGeometry x:Key="IconStarGeo">M12 2L14.9 8.6L22 9.2L16.6 13.9L18.2 21L12 17.3L5.8 21L7.4 13.9L2 9.2L9.1 8.6L12 2Z</StreamGeometry>
+      <StreamGeometry x:Key="IconCheckGeo">M9 16.2L4.8 12L3.4 13.4L9 19L21 7L19.6 5.6L9 16.2Z</StreamGeometry>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="AppBgBrush" Color="#0F1115" />
+          <SolidColorBrush x:Key="SurfaceBrush" Color="#161920" />
+          <SolidColorBrush x:Key="SurfaceInsetBrush" Color="#12151B" />
+          <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#1D222C" />
+          <SolidColorBrush x:Key="BorderBrushTheme" Color="#252A36" />
+          <SolidColorBrush x:Key="SplitterBrush" Color="#242936" />
+          <SolidColorBrush x:Key="SplitterHoverBrush" Color="#DFD5C3" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#ECEEF2" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#939CAE" />
+          <SolidColorBrush x:Key="TextHeadingBrush" Color="#F2ECE0" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#EAE2D2" />
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#F7F2E8" />
+          <SolidColorBrush x:Key="AccentPressedBrush" Color="#D6CCB8" />
+          <SolidColorBrush x:Key="AccentForegroundBrush" Color="#14171E" />
+          <SolidColorBrush x:Key="MetricCyanBrush" Color="#6CD4CE" />
+          <SolidColorBrush x:Key="MetricClearBrush" Color="#74D99F" />
+          <SolidColorBrush x:Key="BadgeBgBrush" Color="#1E2129" />
+          <SolidColorBrush x:Key="BadgeBorderBrush" Color="#343A49" />
+          <SolidColorBrush x:Key="BadgeTextBrush" Color="#E6C67C" />
+          <SolidColorBrush x:Key="GridBgBrush" Color="#13161D" />
+          <SolidColorBrush x:Key="GridRowBrush" Color="#161920" />
+          <SolidColorBrush x:Key="GridLineBrush" Color="#1F242F" />
+          <SolidColorBrush x:Key="ButtonSubtleBgBrush" Color="#1C2029" />
+          <SolidColorBrush x:Key="ButtonSubtleHoverBrush" Color="#252B37" />
+          <SolidColorBrush x:Key="ButtonSubtleBorderBrush" Color="#2E3545" />
+
+          <!-- Authentic PoE Semantic Archetype Chip Tokens (Dark Theme) -->
+          <SolidColorBrush x:Key="PoeUniqueFgBrush" Color="#E89249" />
+          <SolidColorBrush x:Key="PoeUniqueBgBrush" Color="#291C12" />
+          <SolidColorBrush x:Key="PoeUniqueBorderBrush" Color="#6E401C" />
+          <SolidColorBrush x:Key="PoeGemFgBrush" Color="#42CFC6" />
+          <SolidColorBrush x:Key="PoeGemBgBrush" Color="#122627" />
+          <SolidColorBrush x:Key="PoeGemBorderBrush" Color="#22615E" />
+          <SolidColorBrush x:Key="PoeAscendancyFgBrush" Color="#F0C25B" />
+          <SolidColorBrush x:Key="PoeAscendancyBgBrush" Color="#282112" />
+          <SolidColorBrush x:Key="PoeAscendancyBorderBrush" Color="#6B5421" />
+          <SolidColorBrush x:Key="PoeDefenseFgBrush" Color="#6EB6FF" />
+          <SolidColorBrush x:Key="PoeDefenseBgBrush" Color="#121E2D" />
+          <SolidColorBrush x:Key="PoeDefenseBorderBrush" Color="#264B73" />
+          <SolidColorBrush x:Key="PoeKeystoneFgBrush" Color="#DFCA8A" />
+          <SolidColorBrush x:Key="PoeKeystoneBgBrush" Color="#232016" />
+          <SolidColorBrush x:Key="PoeKeystoneBorderBrush" Color="#5A5030" />
+          <SolidColorBrush x:Key="PoeSynergyFgBrush" Color="#C098FF" />
+          <SolidColorBrush x:Key="PoeSynergyBgBrush" Color="#20172D" />
+          <SolidColorBrush x:Key="PoeSynergyBorderBrush" Color="#513878" />
+          <SolidColorBrush x:Key="PoeDeliveryFgBrush" Color="#8FA8FF" />
+          <SolidColorBrush x:Key="PoeDeliveryBgBrush" Color="#161B2E" />
+          <SolidColorBrush x:Key="PoeDeliveryBorderBrush" Color="#344478" />
+          <SolidColorBrush x:Key="PoeTimelessFgBrush" Color="#E8A17B" />
+          <SolidColorBrush x:Key="PoeTimelessBgBrush" Color="#281915" />
+          <SolidColorBrush x:Key="PoeTimelessBorderBrush" Color="#6B3C2F" />
+
+          <!-- Semantic Character Diff & Directional Delta Tokens (Dark Theme) -->
+          <SolidColorBrush x:Key="DiffAddBgBrush" Color="#11261D" />
+          <SolidColorBrush x:Key="DiffAddFgBrush" Color="#6EE7B7" />
+          <SolidColorBrush x:Key="DiffAddBorderBrush" Color="#1F513D" />
+          <SolidColorBrush x:Key="DiffRemoveBgBrush" Color="#2B1519" />
+          <SolidColorBrush x:Key="DiffRemoveFgBrush" Color="#FDA4AF" />
+          <SolidColorBrush x:Key="DiffRemoveBorderBrush" Color="#612731" />
+          <SolidColorBrush x:Key="DiffWarnBgBrush" Color="#2C2111" />
+          <SolidColorBrush x:Key="DiffWarnFgBrush" Color="#FBBF24" />
+          <SolidColorBrush x:Key="DiffWarnBorderBrush" Color="#6B4A1B" />
+          <SolidColorBrush x:Key="DiffPreviewBgBrush" Color="#132336" />
+          <SolidColorBrush x:Key="DiffPreviewFgBrush" Color="#7DD3FC" />
+          <SolidColorBrush x:Key="DiffPreviewBorderBrush" Color="#254D74" />
+          <SolidColorBrush x:Key="DiffBarPosBrush" Color="#1E4D3A" />
+          <SolidColorBrush x:Key="DiffBarNegBrush" Color="#59242E" />
+        </ResourceDictionary>
+
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="AppBgBrush" Color="#F4F5F7" />
+          <SolidColorBrush x:Key="SurfaceBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="SurfaceInsetBrush" Color="#F6F7F9" />
+          <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#ECEEF2" />
+          <SolidColorBrush x:Key="BorderBrushTheme" Color="#E2E5EC" />
+          <SolidColorBrush x:Key="SplitterBrush" Color="#D8DCE5" />
+          <SolidColorBrush x:Key="SplitterHoverBrush" Color="#20242E" />
+          <SolidColorBrush x:Key="TextPrimaryBrush" Color="#1A1E26" />
+          <SolidColorBrush x:Key="TextSecondaryBrush" Color="#5B6475" />
+          <SolidColorBrush x:Key="TextHeadingBrush" Color="#14171F" />
+          <SolidColorBrush x:Key="AccentBrush" Color="#20242E" />
+          <SolidColorBrush x:Key="AccentHoverBrush" Color="#323846" />
+          <SolidColorBrush x:Key="AccentPressedBrush" Color="#14171E" />
+          <SolidColorBrush x:Key="AccentForegroundBrush" Color="#F5F0E6" />
+          <SolidColorBrush x:Key="MetricCyanBrush" Color="#0E7C86" />
+          <SolidColorBrush x:Key="MetricClearBrush" Color="#15803D" />
+          <SolidColorBrush x:Key="BadgeBgBrush" Color="#F5F0E6" />
+          <SolidColorBrush x:Key="BadgeBorderBrush" Color="#DDD4C2" />
+          <SolidColorBrush x:Key="BadgeTextBrush" Color="#7A5810" />
+          <SolidColorBrush x:Key="GridBgBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="GridRowBrush" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="GridLineBrush" Color="#ECEEF3" />
+          <SolidColorBrush x:Key="ButtonSubtleBgBrush" Color="#F2F3F6" />
+          <SolidColorBrush x:Key="ButtonSubtleHoverBrush" Color="#E6E9EF" />
+          <SolidColorBrush x:Key="ButtonSubtleBorderBrush" Color="#D4D9E3" />
+
+          <!-- Authentic PoE Semantic Archetype Chip Tokens (Light Theme) -->
+          <SolidColorBrush x:Key="PoeUniqueFgBrush" Color="#9B4A0E" />
+          <SolidColorBrush x:Key="PoeUniqueBgBrush" Color="#FDF3EA" />
+          <SolidColorBrush x:Key="PoeUniqueBorderBrush" Color="#E2B48D" />
+          <SolidColorBrush x:Key="PoeGemFgBrush" Color="#0D7771" />
+          <SolidColorBrush x:Key="PoeGemBgBrush" Color="#EBF9F8" />
+          <SolidColorBrush x:Key="PoeGemBorderBrush" Color="#96D6D1" />
+          <SolidColorBrush x:Key="PoeAscendancyFgBrush" Color="#8E6105" />
+          <SolidColorBrush x:Key="PoeAscendancyBgBrush" Color="#FEF8E7" />
+          <SolidColorBrush x:Key="PoeAscendancyBorderBrush" Color="#E2C67E" />
+          <SolidColorBrush x:Key="PoeDefenseFgBrush" Color="#185BA3" />
+          <SolidColorBrush x:Key="PoeDefenseBgBrush" Color="#EDF5FE" />
+          <SolidColorBrush x:Key="PoeDefenseBorderBrush" Color="#A3C8F0" />
+          <SolidColorBrush x:Key="PoeKeystoneFgBrush" Color="#785E13" />
+          <SolidColorBrush x:Key="PoeKeystoneBgBrush" Color="#FAF6EA" />
+          <SolidColorBrush x:Key="PoeKeystoneBorderBrush" Color="#D9C892" />
+          <SolidColorBrush x:Key="PoeSynergyFgBrush" Color="#6535AD" />
+          <SolidColorBrush x:Key="PoeSynergyBgBrush" Color="#F4EEFE" />
+          <SolidColorBrush x:Key="PoeSynergyBorderBrush" Color="#CBB2F2" />
+          <SolidColorBrush x:Key="PoeDeliveryFgBrush" Color="#2E4BA6" />
+          <SolidColorBrush x:Key="PoeDeliveryBgBrush" Color="#EEF2FE" />
+          <SolidColorBrush x:Key="PoeDeliveryBorderBrush" Color="#AEBEF2" />
+          <SolidColorBrush x:Key="PoeTimelessFgBrush" Color="#994326" />
+          <SolidColorBrush x:Key="PoeTimelessBgBrush" Color="#FDF1EC" />
+          <SolidColorBrush x:Key="PoeTimelessBorderBrush" Color="#E2B09E" />
+
+          <!-- Semantic Character Diff & Directional Delta Tokens (Light Theme) -->
+          <SolidColorBrush x:Key="DiffAddBgBrush" Color="#ECFDF5" />
+          <SolidColorBrush x:Key="DiffAddFgBrush" Color="#047857" />
+          <SolidColorBrush x:Key="DiffAddBorderBrush" Color="#A7F3D0" />
+          <SolidColorBrush x:Key="DiffRemoveBgBrush" Color="#FFF1F2" />
+          <SolidColorBrush x:Key="DiffRemoveFgBrush" Color="#BE123C" />
+          <SolidColorBrush x:Key="DiffRemoveBorderBrush" Color="#FECDD3" />
+          <SolidColorBrush x:Key="DiffWarnBgBrush" Color="#FFFBEB" />
+          <SolidColorBrush x:Key="DiffWarnFgBrush" Color="#B45309" />
+          <SolidColorBrush x:Key="DiffWarnBorderBrush" Color="#FDE68A" />
+          <SolidColorBrush x:Key="DiffPreviewBgBrush" Color="#F0F9FF" />
+          <SolidColorBrush x:Key="DiffPreviewFgBrush" Color="#0369A1" />
+          <SolidColorBrush x:Key="DiffPreviewBorderBrush" Color="#BAE6FD" />
+          <SolidColorBrush x:Key="DiffBarPosBrush" Color="#BBF7D0" />
+          <SolidColorBrush x:Key="DiffBarNegBrush" Color="#FECDD3" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Avalonia.Controls.DataGrid/Themes/Fluent.xaml" />
+
+    <Style Selector="Window">
+      <Setter Property="Background" Value="{DynamicResource AppBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="FontFamily" Value="Inter, Segoe UI, sans-serif" />
+      <Setter Property="FontSize" Value="13" />
+    </Style>
+
+    <!-- Snappy modern tooltips across every control and truncated cell -->
+    <Style Selector="Control">
+      <Setter Property="ToolTip.ShowDelay" Value="200" />
+    </Style>
+
+    <Style Selector="Border.card">
+      <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="Padding" Value="12" />
+    </Style>
+
+    <Style Selector="Border.inset">
+      <Setter Property="Background" Value="{DynamicResource SurfaceInsetBrush}" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="10,7" />
+    </Style>
+
+    <Style Selector="Border.pill">
+      <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="8,4" />
+    </Style>
+
+    <Style Selector="Border.gold-pill">
+      <Setter Property="Background" Value="{DynamicResource BadgeBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BadgeBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="Padding" Value="9,4" />
+    </Style>
+
+    <!-- Primary Accent Button (crisp Tabula linen in dark mode, charcoal ink in light mode) -->
+    <Style Selector="Button.accent">
+      <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="14,7" />
+      <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Button.accent:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+    </Style>
+    <Style Selector="Button.accent:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentPressedBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+    </Style>
+
+    <!-- Subtle Secondary Button -->
+    <Style Selector="Button.subtle">
+      <Setter Property="Background" Value="{DynamicResource ButtonSubtleBgBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource ButtonSubtleBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="11,6" />
+    </Style>
+    <Style Selector="Button.subtle:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ButtonSubtleHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <!-- Sleek Draggable GridSplitters -->
+    <Style Selector="GridSplitter">
+      <Setter Property="Background" Value="{DynamicResource SplitterBrush}" />
+      <Setter Property="CornerRadius" Value="3" />
+    </Style>
+    <Style Selector="GridSplitter:pointerover">
+      <Setter Property="Background" Value="{DynamicResource SplitterHoverBrush}" />
+    </Style>
+
+    <!-- Inline Clear Button inside Search AutoCompleteBoxes -->
+    <Style Selector="Button.clear-input">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="5,2" />
+      <Setter Property="MinWidth" Value="20" />
+      <Setter Property="MinHeight" Value="20" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="Button.clear-input:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ButtonSubtleHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <!-- Readable NumericUpDown (prevents clipped digits in FluentTheme) -->
+    <Style Selector="NumericUpDown">
+      <Setter Property="MinWidth" Value="114" />
+      <Setter Property="HorizontalContentAlignment" Value="Right" />
+      <Setter Property="Padding" Value="8,4,4,4" />
+    </Style>
+
+    <!-- Sleek Inline Sliding Toggle Switches for Toolbar Goal Controls -->
+    <Style Selector="ToggleSwitch.compact-switch">
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="Margin" Value="0" />
+      <Setter Property="FontSize" Value="12.5" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="ToggleSwitch.compact-switch:checked /template/ Border#SwitchKnobBounds">
+      <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    </Style>
+    <Style Selector="ToggleSwitch.compact-switch:checked /template/ Ellipse#SwitchKnobOn">
+      <Setter Property="Fill" Value="{DynamicResource AccentForegroundBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.h1">
+      <Setter Property="FontSize" Value="16.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource TextHeadingBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.section">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="LetterSpacing" Value="0.8" />
+    </Style>
+
+    <Style Selector="TextBlock.muted">
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="13.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="Padding" Value="10,6" />
+    </Style>
+
+    <Style Selector="DataGrid">
+      <Setter Property="Background" Value="{DynamicResource GridBgBrush}" />
+      <Setter Property="RowBackground" Value="{DynamicResource GridRowBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="GridLinesVisibility" Value="Horizontal" />
+      <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource GridLineBrush}" />
+      <Setter Property="HeadersVisibility" Value="Column" />
+      <Setter Property="IsReadOnly" Value="True" />
+      <Setter Property="CanUserReorderColumns" Value="True" />
+      <Setter Property="CanUserResizeColumns" Value="True" />
+      <Setter Property="CanUserSortColumns" Value="True" />
+      <Setter Property="FontSize" Value="12.5" />
+    </Style>
+
+    <Style Selector="DataGridColumnHeader">
+      <Setter Property="Padding" Value="8,6" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+
+    <!-- Authentic PoE Color-Coded Archetype Chips (Theme-Reactive Dark + Light) -->
+    <Style Selector="Border.poe-chip">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="8,3" />
+      <Setter Property="Margin" Value="0,0,6,6" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+    </Style>
+    <Style Selector="Border.poe-chip-sm">
+      <Setter Property="CornerRadius" Value="10" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="Margin" Value="0,0,4,4" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+    </Style>
+
+    <!-- Semantic PoE Color Mappings by KindTag -->
+    <Style Selector="Border.poe-chip[Tag=Unique], Border.poe-chip-sm[Tag=Unique]">
+      <Setter Property="Background" Value="{DynamicResource PoeUniqueBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeUniqueBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=Unique] TextBlock.chip-label, Border.poe-chip-sm[Tag=Unique] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeUniqueFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=Skill], Border.poe-chip-sm[Tag=Skill]">
+      <Setter Property="Background" Value="{DynamicResource PoeGemBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeGemBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=Skill] TextBlock.chip-label, Border.poe-chip-sm[Tag=Skill] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeGemFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=Ascendancy], Border.poe-chip-sm[Tag=Ascendancy]">
+      <Setter Property="Background" Value="{DynamicResource PoeAscendancyBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeAscendancyBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=Ascendancy] TextBlock.chip-label, Border.poe-chip-sm[Tag=Ascendancy] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeAscendancyFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=DefenseShell], Border.poe-chip-sm[Tag=DefenseShell]">
+      <Setter Property="Background" Value="{DynamicResource PoeDefenseBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeDefenseBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=DefenseShell] TextBlock.chip-label, Border.poe-chip-sm[Tag=DefenseShell] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeDefenseFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=Keystone], Border.poe-chip-sm[Tag=Keystone]">
+      <Setter Property="Background" Value="{DynamicResource PoeKeystoneBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeKeystoneBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=Keystone] TextBlock.chip-label, Border.poe-chip-sm[Tag=Keystone] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeKeystoneFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=ScalingAxis], Border.poe-chip-sm[Tag=ScalingAxis]">
+      <Setter Property="Background" Value="{DynamicResource PoeSynergyBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeSynergyBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=ScalingAxis] TextBlock.chip-label, Border.poe-chip-sm[Tag=ScalingAxis] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeSynergyFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=DeliveryLoop], Border.poe-chip-sm[Tag=DeliveryLoop]">
+      <Setter Property="Background" Value="{DynamicResource PoeDeliveryBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeDeliveryBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=DeliveryLoop] TextBlock.chip-label, Border.poe-chip-sm[Tag=DeliveryLoop] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeDeliveryFgBrush}" />
+    </Style>
+
+    <Style Selector="Border.poe-chip[Tag=Timeless], Border.poe-chip-sm[Tag=Timeless]">
+      <Setter Property="Background" Value="{DynamicResource PoeTimelessBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeTimelessBorderBrush}" />
+    </Style>
+    <Style Selector="Border.poe-chip[Tag=Timeless] TextBlock.chip-label, Border.poe-chip-sm[Tag=Timeless] TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeTimelessFgBrush}" />
+    </Style>
+
+    <Style Selector="Button.chip-action">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="3,0" />
+      <Setter Property="MinWidth" Value="16" />
+      <Setter Property="MinHeight" Value="16" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="CornerRadius" Value="8" />
+    </Style>
+    <Style Selector="Button.chip-action:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ButtonSubtleHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+
+    <Style Selector="Button.chip-add">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="MinHeight" Value="0" />
+    </Style>
+    <Style Selector="Button.chip-add:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Opacity" Value="0.86" />
+    </Style>
+
+    <!-- Dimmed / Greyed-Out State for Unlocked Build Optimizer Toggle Chips (stays in place for 1-click re-lock!) -->
+    <Style Selector="Border.poe-chip.unlocked, Border.poe-chip-sm.unlocked">
+      <Setter Property="Opacity" Value="0.46" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceInsetBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+    </Style>
+    <Style Selector="Border.poe-chip.unlocked TextBlock.chip-label, Border.poe-chip-sm.unlocked TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    </Style>
+
+    <!-- Crisp Responsive Starter Core Pill (wraps cleanly in resizable workbench without overlay scrollbars) -->
+    <Style Selector="Border.starter-pill">
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="Margin" Value="0,0,6,6" />
+      <Setter Property="Background" Value="{DynamicResource PoeSynergyBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource PoeSynergyBorderBrush}" />
+    </Style>
+    <Style Selector="Border.starter-pill TextBlock.chip-label">
+      <Setter Property="Foreground" Value="{DynamicResource PoeSynergyFgBrush}" />
+    </Style>
+
+    <!-- Directional Semantic Delta Pills & Texts (Before -> After Telemetry & Diff Inspector) -->
+    <Style Selector="Border.delta-pill">
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="6,1" />
+      <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+    </Style>
+    <Style Selector="Border.delta-pill TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Pos], Border.delta-pill[Tag=Applied]">
+      <Setter Property="Background" Value="{DynamicResource DiffAddBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DiffAddBorderBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Pos] TextBlock, Border.delta-pill[Tag=Applied] TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource DiffAddFgBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Neg]">
+      <Setter Property="Background" Value="{DynamicResource DiffRemoveBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DiffRemoveBorderBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Neg] TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource DiffRemoveFgBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Warn]">
+      <Setter Property="Background" Value="{DynamicResource DiffWarnBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DiffWarnBorderBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Warn] TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource DiffWarnFgBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Preview]">
+      <Setter Property="Background" Value="{DynamicResource DiffPreviewBgBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource DiffPreviewBorderBrush}" />
+    </Style>
+    <Style Selector="Border.delta-pill[Tag=Preview] TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource DiffPreviewFgBrush}" />
+    </Style>
+
+    <Style Selector="TextBlock.delta-text">
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    </Style>
+    <Style Selector="TextBlock.delta-text[Tag=Pos], TextBlock.delta-text[Tag=Safe]">
+      <Setter Property="Foreground" Value="{DynamicResource DiffAddFgBrush}" />
+    </Style>
+    <Style Selector="TextBlock.delta-text[Tag=Neg]">
+      <Setter Property="Foreground" Value="{DynamicResource DiffRemoveFgBrush}" />
+    </Style>
+    <Style Selector="TextBlock.delta-text[Tag=Warn]">
+      <Setter Property="Foreground" Value="{DynamicResource DiffWarnFgBrush}" />
+    </Style>
+
+    <!-- Inline Proportional Micro-Bars inside Upgrade Table Cells -->
+    <Style Selector="Border.delta-bar">
+      <Setter Property="CornerRadius" Value="3" />
+      <Setter Property="Height" Value="18" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="Border.delta-bar[Tag=Pos]">
+      <Setter Property="Background" Value="{DynamicResource DiffBarPosBrush}" />
+    </Style>
+    <Style Selector="Border.delta-bar[Tag=Neg]">
+      <Setter Property="Background" Value="{DynamicResource DiffBarNegBrush}" />
+    </Style>
+
+    <!-- Structured Character Diff Row Card -->
+    <Style Selector="Border.diff-card">
+      <Setter Property="Background" Value="{DynamicResource SurfaceInsetBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="7" />
+      <Setter Property="Padding" Value="9,7" />
+      <Setter Property="Margin" Value="0,0,0,6" />
+    </Style>
+
+    <!-- Compact Segmented Filter Pills (All · Pareto · Gear · Gems · Tree · Joint) -->
+    <Style Selector="Button.filter-pill">
+      <Setter Property="Background" Value="{DynamicResource SurfaceInsetBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushTheme}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="9,3" />
+      <Setter Property="FontSize" Value="11.5" />
+      <Setter Property="FontWeight" Value="Medium" />
+    </Style>
+    <Style Selector="Button.filter-pill:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource ButtonSubtleHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    </Style>
+    <Style Selector="Button.filter-pill.active">
+      <Setter Property="Background" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+    </Style>
+    <Style Selector="Button.filter-pill.active:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+      <Setter Property="Foreground" Value="{DynamicResource AccentForegroundBrush}" />
+    </Style>
+  </Application.Styles>
+</Application>
