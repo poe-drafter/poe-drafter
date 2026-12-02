@@ -4,7 +4,7 @@
 ; procedural PoE Drafter icon everywhere, clean Add/Remove Programs entry & uninstaller.
 
 #ifndef AppVersion
-  #define AppVersion "0.37.0"
+  #define AppVersion "0.37.1"
 #endif
 
 #define AppName "PoE Drafter"

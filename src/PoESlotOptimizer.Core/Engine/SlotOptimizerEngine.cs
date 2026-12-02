@@ -103,7 +103,6 @@ public sealed class SlotOptimizerEngine
 
     public EvalCacheRepository? EvalCache => _cache;
     public SurrogatePosterior Posterior { get; } = new() { MinObservationsForDelta = 5 };
-    private string? _loadedPosteriorVersion;
 
     // Exact per-stage wall-clock telemetry (summed across worker threads / wall time)
     public double LastProfileWallMs { get; private set; }
@@ -210,17 +209,11 @@ public sealed class SlotOptimizerEngine
         double divRate = economy?.DivineChaosRate ?? 150.0;
         string baselineHash = EvalCacheRepository.ComputeBaselineHash(catalog.PoBVersion, settings.Baseline);
 
-        // Load persistent Empirical-Bayes SurrogatePosterior for this PoB patch once (shared across all modes!)
-        if (_cache is not null && !string.Equals(_loadedPosteriorVersion, catalog.PoBVersion, StringComparison.Ordinal))
-        {
-            var loaded = _cache.LoadSurrogatePosterior(catalog.PoBVersion);
-            Posterior.LoadEntries(loaded.ExportEntries());
-            _loadedPosteriorVersion = catalog.PoBVersion;
-        }
-        // Immutable point-in-time snapshot guarantees 100% deterministic parallel evaluation within this run!
-        // Global cross-run priors activate once >= 20 distinct skill observations confirm a residual (full-catalog
-        // maturity), while per-skill Uncapped EM uses MinObservationsForDelta = 1 immediately on every skill!
-        var runPosteriorSnapshot = Posterior.Snapshot(overrideMinObservations: 20);
+        // Deterministic in-run Empirical-Bayes posterior: every Draft Builds run starts from a clean slate
+        // so SQLite acts strictly as a pure eval cache (same inputs + prices => 100% identical draft on Run 1,
+        // Run 2, and across every machine!). In Hyperband sweeps, Phase A's exact PoB residuals are aggregated
+        // deterministically in memory and fed straight into Phase B on Run 1!
+        var runPosteriorSnapshot = new SurrogatePosterior { MinObservationsForDelta = 20 };
         var perSkillResidualLog = new ConcurrentBag<(string SkillName, List<(string Key, double LogResid)> Obs)>();
 
         // Export PoB's parsed ModList feature matrix + Algebraic Category + Passive Tree graph once
@@ -384,11 +377,11 @@ public sealed class SlotOptimizerEngine
                     promotedNames.Add(n);
                 }
             }
-            AddUpTo(screenedRows.OrderByDescending(x => x.Best.EffectiveDps).Select(x => x.Skill.Name), qDps);
-            AddUpTo(screenedRows.OrderByDescending(x => x.Best.AllRounderScore).Select(x => x.Skill.Name), qAll);
-            AddUpTo(screenedRows.OrderByDescending(x => x.Best.DpsPerChaos).Select(x => x.Skill.Name), qVal);
-            AddUpTo(screenedRows.OrderByDescending(x => x.Best.EffectiveHealthPool * Math.Sqrt(Math.Max(1.0, x.Best.EffectiveDps))).Select(x => x.Skill.Name), qTank);
-            AddUpTo(screenedRows.OrderByDescending(x => x.Best.MapperScore).Select(x => x.Skill.Name), qMap);
+            AddUpTo(screenedRows.OrderByDescending(x => x.Best.EffectiveDps).ThenBy(x => x.Skill.Name, StringComparer.OrdinalIgnoreCase).Select(x => x.Skill.Name), qDps);
+            AddUpTo(screenedRows.OrderByDescending(x => x.Best.AllRounderScore).ThenBy(x => x.Skill.Name, StringComparer.OrdinalIgnoreCase).Select(x => x.Skill.Name), qAll);
+            AddUpTo(screenedRows.OrderByDescending(x => x.Best.DpsPerChaos).ThenBy(x => x.Skill.Name, StringComparer.OrdinalIgnoreCase).Select(x => x.Skill.Name), qVal);
+            AddUpTo(screenedRows.OrderByDescending(x => x.Best.EffectiveHealthPool * Math.Sqrt(Math.Max(1.0, x.Best.EffectiveDps))).ThenBy(x => x.Skill.Name, StringComparer.OrdinalIgnoreCase).Select(x => x.Skill.Name), qTank);
+            AddUpTo(screenedRows.OrderByDescending(x => x.Best.MapperScore).ThenBy(x => x.Skill.Name, StringComparer.OrdinalIgnoreCase).Select(x => x.Skill.Name), qMap);
 
             // Data-driven Factor-Graph promotion: promote any skill with a Mandatory or high-multiplier
             // Consumer Matrix Q edge (Brands/Recall, Blade Blast, Corpse Detonation, Exertion Slams, ProxyHost)
@@ -404,8 +397,21 @@ public sealed class SlotOptimizerEngine
                 .OrderBy(x => x.Skill.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
+            // IN-RUN PHASE A -> PHASE B CALIBRATION (deterministic & cache-invariant!):
+            // Aggregate Phase A's exact PoB-vs-Matrix residuals across all screened skills in sorted order
+            // so Phase B gets full-catalog Empirical-Bayes calibration immediately on Run 1!
+            var phaseBPosterior = new SurrogatePosterior { MinObservationsForDelta = 5 };
+            foreach (var kv in phaseABySkill.OrderBy(x => x.Key, StringComparer.Ordinal))
+            {
+                if (kv.Value.Obs.Count == 0) continue;
+                var dedup = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (k, v) in kv.Value.Obs) dedup[k] = v;
+                phaseBPosterior.MergeObservations(dedup.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => (p.Key, p.Value)));
+            }
+            var phaseBPosteriorSnapshot = phaseBPosterior.Snapshot(overrideMinObservations: 5);
+
             // Keep non-promoted skills visible with their verified Phase-A builds & record their Phase-A residuals once
-            foreach (var kv in phaseABySkill)
+            foreach (var kv in phaseABySkill.OrderBy(x => x.Key, StringComparer.Ordinal))
             {
                 if (!promotedNames.Contains(kv.Key))
                 {
@@ -417,7 +423,7 @@ public sealed class SlotOptimizerEngine
             }
 
             // PHASE B: Full Multi-Basin + Weapon Topology + Uncapped EM + Factor Graph + LOO on promoted contenders
-            // (reuses Phase-A's precomputed Stage-1 state -> ZERO duplicate matrix/tree/beam CPU!)
+            // (reuses Phase-A's precomputed Stage-1 state + Phase-A calibrated posterior -> ZERO cross-run drift!)
             int polishDone = 0;
             int polishTotal = promotedItems.Count;
             lastProgressTick = 0;
@@ -429,7 +435,7 @@ public sealed class SlotOptimizerEngine
                     var skillObs = new List<(string Key, double LogResid)>();
                     var (skillBuilds, _) = await OptimizeSingleSkillTwoStageAsync(
                         catalog.PoBVersion, skill, features, treeSolver, factorGraph, uniquesBySlot, allUniquesByName, supportLookup,
-                        divRate, baselineHash, settings, runPosteriorSnapshot, skillObs, token,
+                        divRate, baselineHash, settings, phaseBPosteriorSnapshot, skillObs, token,
                         fastScreenOnly: false, precomputedStage1: item.State);
 
                     if (skillBuilds.Count > 0)
@@ -479,6 +485,7 @@ public sealed class SlotOptimizerEngine
             .Where(b => b.PoBDps > 1000)
             .OrderByDescending(b => b.ScalingEfficiency)
             .ThenByDescending(b => b.DpsPerChaos)
+            .ThenBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
         if (resultList.Count == 0 && !allBuilds.IsEmpty && string.IsNullOrEmpty(LastSkillError))
@@ -489,20 +496,19 @@ public sealed class SlotOptimizerEngine
 
         MarkParetoFrontier(resultList);
 
-        // Deterministically merge fresh unconditional E-step PoB residuals into the shared Empirical-Bayes
-        // Posterior & persist! Guided archetype plans (e.g. CI-only slices) and pure warm cache-hit runs
-        // (_stage2Calls == 0) never mutate or double-count global priors.
-        if (!perSkillResidualLog.IsEmpty
-            && settings.ActiveArchetypeSeed is not { IsEmpty: false }
-            && _stage2Calls > 0)
+        // Store this run's deterministic in-run posterior for telemetry/inspection only (replaced cleanly each run,
+        // never persisted across runs in SQLite so Draft Builds is 100% cache-invariant and reproducible!).
+        if (!perSkillResidualLog.IsEmpty && settings.ActiveArchetypeSeed is not { IsEmpty: false })
         {
+            var runFinalPosterior = new SurrogatePosterior { MinObservationsForDelta = 5 };
             foreach (var (_, obs) in perSkillResidualLog.OrderBy(x => x.SkillName, StringComparer.Ordinal))
             {
                 var dedup = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (k, v) in obs) dedup[k] = v;
-                Posterior.MergeObservations(dedup.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => (kv.Key, kv.Value)));
+                runFinalPosterior.MergeObservations(dedup.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => (kv.Key, kv.Value)));
             }
-            _cache?.SaveSurrogatePosterior(catalog.PoBVersion, Posterior);
+            Posterior.Clear();
+            Posterior.LoadEntries(runFinalPosterior.ExportEntries());
         }
 
         // Commit ALL new cache entries to SQLite in ONE single fast transaction (~15 ms instead of 7,600 fsyncs!)
@@ -838,11 +844,12 @@ public sealed class SlotOptimizerEngine
                 : null;
         }
 
-        // Round-1 uses mature global priors (N >= 20); Round-2 EM layers this skill's own immediate Round-1
-        // Difference-in-Differences observations cleanly on top without leaking immature cross-run counts!
+        // Round-1 uses the immutable in-run posterior snapshot (empty in Phase A, Phase-A calibrated in Phase B);
+        // Round-2 EM layers this skill's own immediate Round-1 Difference-in-Differences observations cleanly on top!
         var localPosterior = new SurrogatePosterior { MinObservationsForDelta = 1 };
+        int snapshotMinObs = runPosteriorSnapshot.MinObservationsForDelta;
         foreach (var e in runPosteriorSnapshot.ExportEntries())
-            if (e.Observations >= 20) localPosterior.LoadEntries([e]);
+            if (e.Observations >= snapshotMinObs) localPosterior.LoadEntries([e]);
 
         // Pick Standard basin finalists (compact 1+anchor in Phase A fastScreenOnly; full Top-2 + UCB + Multi-Basin + Weapon Topology in Phase B!)
         var finalists = new List<(MatrixBuildScreener.ScreenedShell Shell, SolvedTreeSpec? TreeSpec, string BasinKey, string WeaponCat, bool UseTwoHand, string OffhandMode)>();
@@ -1158,27 +1165,26 @@ public sealed class SlotOptimizerEngine
         double skillMeanLogScale = validLogScales.Count > 0 ? validLogScales.Average() : 0.0;
 
         // E-step: update localPosterior with EXACT scale-invariant Difference-in-Differences log-residuals!
-        // Only FRESH (uncached) PoB evaluations are appended to persistent skillResidualLog so warm re-runs never double-count!
+        // Always record residuals (fresh OR cached) so in-run Phase A -> Phase B calibration is 100% cache-invariant!
         for (int i = 0; i < finalists.Count; i++)
         {
             var (sh, fTree, fBasin, _, _, _) = finalists[i];
             if (sh.EquippedUniquesBySlot.Count == 0) continue;
             string fk = $"F_{i}";
             if (!verifiedByKey.TryGetValue(fk, out var ev) || !ev.Success) continue;
-            bool isFresh = freshVerifiedKeys.Contains(fk);
 
             var uNames = sh.EquippedUniquesBySlot.Values.Select(u => u.Name).ToList();
             if (fBasin == "Standard" && refShell is not null && refEval is not null)
             {
                 var obs = localPosterior.ObserveRelativeBuildGain(
                     uNames, sh.RegimeLabel, sh.PureMatrixDps, ev.CombinedDps, refShell.PureMatrixDps, refEval.CombinedDps);
-                if (isFresh) skillResidualLog.AddRange(obs);
+                skillResidualLog.AddRange(obs);
             }
             else if (fBasin == "Standard" && validLogScales.Count >= 2)
             {
                 var obs = localPosterior.ObserveCenteredBuildResidual(
                     uNames, sh.RegimeLabel, sh.PureMatrixDps, ev.CombinedDps, skillMeanLogScale);
-                if (isFresh) skillResidualLog.AddRange(obs);
+                skillResidualLog.AddRange(obs);
             }
         }
 
@@ -1380,7 +1386,7 @@ public sealed class SlotOptimizerEngine
                             candShell.EquippedUniquesBySlot.Values.Select(u => u.Name).ToList(),
                             candShell.RegimeLabel, candShell.PureMatrixDps, emEv.CombinedDps,
                             refShell.PureMatrixDps, refEval.CombinedDps);
-                        if (emFreshIdx.Contains(ri)) skillResidualLog.AddRange(obs2);
+                        skillResidualLog.AddRange(obs2);
                     }
 
                     double emCost = ComputeBuildEffectiveCost(
@@ -1564,7 +1570,7 @@ public sealed class SlotOptimizerEngine
                 exactUniqueMarginalEhpPct[slotKey] = ehpGainPct;
 
                 // Free unconfounded single-item E-step residual (0 extra PoB calls!): compare exact PoB marginal ratio vs Matrix marginal ratio
-                if (looFreshSlots.Contains(slotKey) && withoutEv.CombinedDps > 1.0 && fullMatrixDpsForLoo > 1.0)
+                if (withoutEv.CombinedDps > 1.0 && fullMatrixDpsForLoo > 1.0)
                 {
                     var (_, _, withoutMatrixDps, _) = MatrixBuildScreener.EvaluateOptimalLinkPlacement(
                         profile, domainForSkill, withoutDict, winner.SupportNames, stage1Baseline, settings.RareSlotOpportunityTaxPct);
@@ -3777,6 +3783,7 @@ public sealed class SlotOptimizerEngine
             var ordered = eligible
                 .OrderBy(b => b.TotalCostChaos)
                 .ThenByDescending(b => b.AllRounderScore)
+                .ThenBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             double bestScoreSoFar = -1.0;
@@ -3796,6 +3803,7 @@ public sealed class SlotOptimizerEngine
                 .OrderBy(b => b.TotalCostChaos)
                 .ThenByDescending(b => b.MapperScore)
                 .ThenByDescending(b => b.EffectiveDps)
+                .ThenBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             double bestScoreSoFar = -1.0;
@@ -3814,6 +3822,7 @@ public sealed class SlotOptimizerEngine
             var ordered = eligible
                 .OrderBy(b => b.TotalCostChaos)
                 .ThenByDescending(b => b.EffectiveDps)
+                .ThenBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             double bestDpsSoFar = -1.0;
@@ -3833,6 +3842,7 @@ public sealed class SlotOptimizerEngine
             var ordered = eligible
                 .OrderByDescending(b => b.SurvivabilityScore > 0 ? b.SurvivabilityScore : b.EffectiveHealthPool / 36_000.0)
                 .ThenByDescending(b => b.EffectiveDps)
+                .ThenBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             double bestDpsSoFar = -1.0;
@@ -3852,6 +3862,7 @@ public sealed class SlotOptimizerEngine
                 .OrderByDescending(b => b.ScalingEfficiency)
                 .ThenByDescending(b => b.DpsPerChaos)
                 .ThenByDescending(b => b.EffectiveDps)
+                .ThenBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             double bestDpsPerChaosSoFar = -1.0;

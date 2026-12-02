@@ -271,26 +271,30 @@ public class PoBBridgeTests
                 _output.WriteLine($"  3D-PARETO: {sample.SkillName} [{sample.Archetype}] ({sample.BudgetTierLabel}): Cost={sample.TotalCostChaos:N0}c, Scaling={sample.ScalingMultPer10x:0.00}x, PoB={sample.PoBDps:N0}, Adj={sample.EffectiveDps:N0}, MinRes={sample.MinEleRes:0}% | U: {sample.UniquesSummary}");
             Assert.NotEmpty(coldBuilds);
 
-            // Warm pass 1 (with newly-learned EM Posterior from Run 1: fast calibrated re-run < 1.5s!)
-            var swCalib = Stopwatch.StartNew();
-            var calibBuilds = await engine.RunOptimizationAsync(catalog, null, settings);
-            swCalib.Stop();
-            _output.WriteLine($"[WARM+EM] 40 skills calibrated re-run: {calibBuilds.Count} builds in {swCalib.ElapsedMilliseconds} ms (hits={cache.CacheHits}, misses={cache.CacheMisses})");
-            Assert.Equal(coldBuilds.Count, calibBuilds.Count);
-
-            // Warm pass 2 (stationary Posterior matching Run 1 -> proves 100% deterministic eval_cache key hits, misses == 0!)
-            engine.Posterior.Clear();
+            // Warm re-run (NO Posterior.Clear() needed!) — proves in-run Phase A -> Phase B calibration is
+            // 100% deterministic and cache-invariant: exact same builds, 0 cache misses, < 2.5s!
             var swWarm = Stopwatch.StartNew();
             var warmBuilds = await engine.RunOptimizationAsync(catalog, null, settings);
             swWarm.Stop();
 
             long hits = cache.CacheHits;
             long misses = cache.CacheMisses;
-            _output.WriteLine($"[WARM] 40 skills stationary re-run: {warmBuilds.Count} builds in {swWarm.ElapsedMilliseconds} ms (hits={hits}, misses={misses})");
+            _output.WriteLine($"[WARM] 40 skills deterministic re-run: {warmBuilds.Count} builds in {swWarm.ElapsedMilliseconds} ms (hits={hits}, misses={misses})");
 
             Assert.Equal(coldBuilds.Count, warmBuilds.Count);
             Assert.True(hits > 0 && misses == 0, $"Expected 100% cache hit rate on warm pass, got hits={hits}, misses={misses}");
             Assert.True(swWarm.ElapsedMilliseconds < 2500, $"Expected warm pass < 2.5s, took {swWarm.ElapsedMilliseconds} ms");
+
+            var coldOrdered = coldBuilds.OrderBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase).ToList();
+            var warmOrdered = warmBuilds.OrderBy(b => b.SkillName, StringComparer.OrdinalIgnoreCase).ToList();
+            for (int i = 0; i < coldOrdered.Count; i++)
+            {
+                Assert.Equal(coldOrdered[i].SkillName, warmOrdered[i].SkillName);
+                Assert.Equal(coldOrdered[i].UniquesSummary, warmOrdered[i].UniquesSummary);
+                Assert.Equal(coldOrdered[i].PoBDps, warmOrdered[i].PoBDps, precision: 1);
+                Assert.Equal(coldOrdered[i].TotalCostChaos, warmOrdered[i].TotalCostChaos, precision: 1);
+                Assert.Equal(coldOrdered[i].IsParetoOptimal, warmOrdered[i].IsParetoOptimal);
+            }
         }
         finally
         {
