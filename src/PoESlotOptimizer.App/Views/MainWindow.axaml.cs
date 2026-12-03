@@ -285,11 +285,100 @@ public partial class MainWindow : Window
         }
     }
 
+    private async Task CaptureWindowPngAsync(string filePath, ScreenshotCaptureOptions opts)
+    {
+        UpdateFrontierPlot(resetLimits: true);
+        UpdateOptimizerFrontierPlot(resetLimits: true);
+        UpdateLayout();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        await Task.Delay(320);
+        UpdateLayout();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+
+        double dipW = Bounds.Width > 0 ? Bounds.Width : opts.Width;
+        double dipH = Bounds.Height > 0 ? Bounds.Height : opts.Height;
+        int pxW = Math.Max(1, (int)Math.Round(dipW * opts.Scale));
+        int pxH = Math.Max(1, (int)Math.Round(dipH * opts.Scale));
+        var dpi = new Vector(96.0 * opts.Scale, 96.0 * opts.Scale);
+
+        string? outDir = Path.GetDirectoryName(filePath);
+        if (!string.IsNullOrEmpty(outDir))
+            Directory.CreateDirectory(outDir);
+
+        using var rtb = new RenderTargetBitmap(new Avalonia.PixelSize(pxW, pxH), dpi);
+        rtb.Render(this);
+        rtb.Save(filePath);
+    }
+
     private async Task RunAutomatedScreenshotCaptureAsync(MainViewModel vm, ScreenshotCaptureOptions opts)
     {
         try
         {
             await vm.WaitForBackgroundWarmupAsync();
+
+            if (opts.IsDemoStoryboard && !string.IsNullOrWhiteSpace(opts.DemoFramesDir))
+            {
+                Directory.CreateDirectory(opts.DemoFramesDir);
+
+                // Frame 1: Full drafted Build Finder (All-Rounder)
+                if (opts.MaxSkills > 0)
+                    vm.MaxSkillsToEvaluate = Math.Min(vm.MaxSkillsLimit, opts.MaxSkills);
+                if (vm.RunOptimizationCommand.CanExecute(null))
+                    await vm.RunOptimizationCommand.ExecuteAsync(null);
+
+                var topAllRounder = vm.FilteredBuilds.FirstOrDefault(b => b.IsParetoOptimal)
+                    ?? vm.FilteredBuilds.FirstOrDefault();
+                vm.SelectedBuild = topAllRounder;
+                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "01_finder_draft.png"), opts);
+
+                // Frame 2: Switch goal to Boss Rusher & highlight a different top-DPS boss killer
+                vm.SelectedChartAxisMode = "Boss Rusher";
+                await Task.Delay(120);
+                var bossPick = vm.FilteredBuilds
+                    .Where(b => b != topAllRounder)
+                    .OrderByDescending(b => b.PoBDps)
+                    .FirstOrDefault() ?? topAllRounder;
+                vm.SelectedBuild = bossPick;
+                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "02_finder_boss.png"), opts);
+
+                // Switch back to All-Rounder's #1 pick and click Refine -> View B (Existing Character Optimizer)
+                vm.SelectedChartAxisMode = "All-Rounder";
+                if (topAllRounder is not null)
+                    vm.SelectedBuild = topAllRounder;
+                await Task.Delay(100);
+                if (vm.SendSelectedBuildToOptimizerCommand.CanExecute(null))
+                    await vm.SendSelectedBuildToOptimizerCommand.ExecuteAsync(null);
+                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "03_optimizer_loaded.png"), opts);
+
+                // Frame 4: Unlock gear, gems & tree chips with a clear budget
+                vm.OptUseBudget = true;
+                vm.OptMaxBudgetChaos = 1500m;
+                vm.OptRegretBudget = 16m;
+                if (!vm.HasAnyOptUnlocked)
+                    vm.ToggleOptAllLockCommand.Execute(null);
+                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "04_optimizer_unlocked.png"), opts);
+
+                // Frame 5: Run Optimize Build -> live Upgrade Pareto Frontier + Live Character Diff preview
+                if (vm.UnifiedOptimizeCommand.CanExecute(null))
+                    await vm.UnifiedOptimizeCommand.ExecuteAsync(null);
+                var bestSug = vm.FilteredOptimizerSuggestions
+                    .FirstOrDefault(s => s.IsParetoOptimal && s.DeltaDpsPct > 1.0)
+                    ?? vm.FilteredOptimizerSuggestions.FirstOrDefault(s => s.DeltaDpsPct > 0)
+                    ?? vm.FilteredOptimizerSuggestions.FirstOrDefault();
+                if (bestSug is not null)
+                    vm.SelectedOptimizerSuggestion = bestSug;
+                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "05_optimizer_results.png"), opts);
+
+                // Frame 6: Apply top upgrade -> Applied (1) badge, live Before -> After telemetry & Shopping List ready
+                if (bestSug is not null)
+                {
+                    await vm.ToggleApplyPerturbationAsync(bestSug);
+                    vm.SelectedOptimizerSuggestion = bestSug;
+                    await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "06_optimizer_applied.png"), opts);
+                }
+
+                return;
+            }
 
             if (opts.RunDraft)
             {
@@ -304,28 +393,7 @@ public partial class MainWindow : Window
                         ?? vm.FilteredBuilds.FirstOrDefault();
             }
 
-            // Ensure crisp layout + fresh ScottPlot render pass before bitmap capture
-            UpdateFrontierPlot(resetLimits: true);
-            UpdateOptimizerFrontierPlot(resetLimits: true);
-            UpdateLayout();
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
-            await Task.Delay(350);
-            UpdateLayout();
-            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
-
-            double dipW = Bounds.Width > 0 ? Bounds.Width : opts.Width;
-            double dipH = Bounds.Height > 0 ? Bounds.Height : opts.Height;
-            int pxW = Math.Max(1, (int)Math.Round(dipW * opts.Scale));
-            int pxH = Math.Max(1, (int)Math.Round(dipH * opts.Scale));
-            var dpi = new Vector(96.0 * opts.Scale, 96.0 * opts.Scale);
-
-            string? outDir = Path.GetDirectoryName(opts.OutputPath);
-            if (!string.IsNullOrEmpty(outDir))
-                Directory.CreateDirectory(outDir);
-
-            using var rtb = new RenderTargetBitmap(new Avalonia.PixelSize(pxW, pxH), dpi);
-            rtb.Render(this);
-            rtb.Save(opts.OutputPath);
+            await CaptureWindowPngAsync(opts.OutputPath, opts);
         }
         catch (Exception ex)
         {
