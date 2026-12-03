@@ -3,9 +3,9 @@ using System.Globalization;
 namespace PoESlotOptimizer.App.Services;
 
 /// <summary>
-/// CLI options for automated release screenshot and storyboard demo GIF capture:
+/// CLI options for automated release screenshot and continuous 20 FPS live video/GIF capture:
 ///   PoEDrafter.exe --screenshot docs/screenshot-build-finder.png --screenshot-draft [--screenshot-theme dark|light]
-///   PoEDrafter.exe --demo-frames tmp/demo-frames [--screenshot-theme dark] [--screenshot-width 1280] [--screenshot-height 800] [--screenshot-scale 1.0]
+///   PoEDrafter.exe --record-demo tmp/demo.mp4 [--screenshot-theme dark] [--screenshot-width 1360] [--screenshot-height 860] [--demo-fps 20]
 /// </summary>
 public sealed record ScreenshotCaptureOptions(
     string OutputPath,
@@ -15,22 +15,24 @@ public sealed record ScreenshotCaptureOptions(
     double Width = 1440,
     double Height = 900,
     double Scale = 1.25,
-    string? DemoFramesDir = null)
+    string? RecordVideoPath = null,
+    int Fps = 20)
 {
-    public bool IsDemoStoryboard => !string.IsNullOrWhiteSpace(DemoFramesDir);
+    public bool IsLiveVideoDemo => !string.IsNullOrWhiteSpace(RecordVideoPath);
 
     public static ScreenshotCaptureOptions? TryParse(string[]? args)
     {
         if (args is null || args.Length == 0) return null;
 
         string? outputPath = null;
-        string? demoFramesDir = null;
+        string? recordVideoPath = null;
         bool runDraft = false;
         int maxSkills = 0;
         string? themeMode = null;
         double width = 1440;
         double height = 900;
         double scale = 1.25;
+        int fps = 20;
         bool widthSpecified = false;
         bool heightSpecified = false;
         bool scaleSpecified = false;
@@ -46,13 +48,18 @@ public sealed record ScreenshotCaptureOptions(
             {
                 outputPath = arg["--screenshot=".Length..];
             }
-            else if (arg.Equals("--demo-frames", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            else if (arg.Equals("--record-demo", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
-                demoFramesDir = args[++i];
+                recordVideoPath = args[++i];
             }
-            else if (arg.StartsWith("--demo-frames=", StringComparison.OrdinalIgnoreCase))
+            else if (arg.StartsWith("--record-demo=", StringComparison.OrdinalIgnoreCase))
             {
-                demoFramesDir = arg["--demo-frames=".Length..];
+                recordVideoPath = arg["--record-demo=".Length..];
+            }
+            else if (arg.Equals("--demo-fps", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length
+                && int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int f) && f >= 5)
+            {
+                fps = Math.Clamp(f, 5, 30);
             }
             else if (arg.Equals("--screenshot-draft", StringComparison.OrdinalIgnoreCase))
             {
@@ -89,14 +96,14 @@ public sealed record ScreenshotCaptureOptions(
             }
         }
 
-        if (string.IsNullOrWhiteSpace(outputPath) && string.IsNullOrWhiteSpace(demoFramesDir))
+        if (string.IsNullOrWhiteSpace(outputPath) && string.IsNullOrWhiteSpace(recordVideoPath))
             return null;
 
-        // Clean 1440x900 @ 1.0x default for crisp, zero-clipping demo GIFs unless overridden
-        if (!string.IsNullOrWhiteSpace(demoFramesDir))
+        // Default live demo recording uses the app's natural 1360x860 desktop size @ 1.0x
+        if (!string.IsNullOrWhiteSpace(recordVideoPath))
         {
-            if (!widthSpecified) width = 1440;
-            if (!heightSpecified) height = 900;
+            if (!widthSpecified) width = 1360;
+            if (!heightSpecified) height = 860;
             if (!scaleSpecified) scale = 1.0;
         }
 
@@ -108,6 +115,7 @@ public sealed record ScreenshotCaptureOptions(
             Width: width,
             Height: height,
             Scale: scale,
-            DemoFramesDir: string.IsNullOrWhiteSpace(demoFramesDir) ? null : Path.GetFullPath(demoFramesDir));
+            RecordVideoPath: string.IsNullOrWhiteSpace(recordVideoPath) ? null : Path.GetFullPath(recordVideoPath),
+            Fps: fps);
     }
 }

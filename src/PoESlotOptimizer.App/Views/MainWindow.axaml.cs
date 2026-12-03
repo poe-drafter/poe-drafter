@@ -276,6 +276,13 @@ public partial class MainWindow : Window
             };
             UpdateFrontierPlot(resetLimits: true);
             UpdateOptimizerFrontierPlot(resetLimits: true);
+
+            if (ScreenshotOptions is { IsLiveVideoDemo: true } videoOpts)
+            {
+                await RunLiveDemoVideoCaptureAsync(vm, videoOpts);
+                return;
+            }
+
             await vm.InitializeAsync();
 
             if (ScreenshotOptions is { } shotOpts)
@@ -310,75 +317,278 @@ public partial class MainWindow : Window
         rtb.Save(filePath);
     }
 
+    private async Task RunLiveDemoVideoCaptureAsync(MainViewModel vm, ScreenshotCaptureOptions opts)
+    {
+        System.Diagnostics.Process? ffProc = null;
+        DispatcherTimer? timer = null;
+        Task? writerTask = null;
+        System.Threading.Channels.Channel<byte[]>? frameChannel = null;
+
+        try
+        {
+            string outPath = opts.RecordVideoPath!;
+            string? outDir = Path.GetDirectoryName(outPath);
+            if (!string.IsNullOrEmpty(outDir))
+                Directory.CreateDirectory(outDir);
+
+            // Attach lightweight visual-only cursor & click-ripple overlay on top of Window Content
+            var cursorOverlay = new Canvas { IsHitTestVisible = false };
+            var clickRing = new Avalonia.Controls.Shapes.Ellipse
+            {
+                Width = 28,
+                Height = 28,
+                Stroke = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.Parse("#6CD4CE")),
+                StrokeThickness = 2.2,
+                Fill = new Avalonia.Media.SolidColorBrush(Avalonia.Media.Color.FromArgb(48, 108, 212, 206)),
+                Opacity = 0,
+                IsHitTestVisible = false
+            };
+            var cursorArrow = new Avalonia.Controls.Shapes.Path
+            {
+                Data = Avalonia.Media.Geometry.Parse("M 0,0 L 0,18 L 4.5,14 L 7.8,20.5 L 10.4,19.2 L 7.2,12.8 L 13,12.8 Z"),
+                Fill = Avalonia.Media.Brushes.White,
+                Stroke = Avalonia.Media.Brushes.Black,
+                StrokeThickness = 1.25,
+                IsHitTestVisible = false
+            };
+            cursorOverlay.Children.Add(clickRing);
+            cursorOverlay.Children.Add(cursorArrow);
+
+            if (Content is Control existingRoot)
+            {
+                Content = null;
+                var hostPanel = new Panel();
+                hostPanel.Children.Add(existingRoot);
+                hostPanel.Children.Add(cursorOverlay);
+                Content = hostPanel;
+            }
+
+            double curX = opts.Width * 0.48;
+            double curY = opts.Height * 0.45;
+            void SetCursor(double x, double y)
+            {
+                curX = x;
+                curY = y;
+                Canvas.SetLeft(cursorArrow, x);
+                Canvas.SetTop(cursorArrow, y);
+            }
+            SetCursor(curX, curY);
+
+            // Start from authentic clean first-launch Build Finder state (empty chart/table until Draft Builds finishes)
+            vm.ResetDisplayedBuildsForDemo();
+            UpdateFrontierPlot(resetLimits: true);
+            UpdateLayout();
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+
+            double dipW = Bounds.Width > 0 ? Bounds.Width : opts.Width;
+            double dipH = Bounds.Height > 0 ? Bounds.Height : opts.Height;
+            int pxW = Math.Max(2, ((int)Math.Round(dipW * opts.Scale)) & ~1);
+            int pxH = Math.Max(2, ((int)Math.Round(dipH * opts.Scale)) & ~1);
+            var dpi = new Vector(96.0 * opts.Scale, 96.0 * opts.Scale);
+
+            // Pipe live PNG frames directly into FFmpeg -> lossless intermediate MP4 (zero disk frame clutter)
+            ffProc = new System.Diagnostics.Process
+            {
+                StartInfo = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    Arguments = $"-y -v warning -f image2pipe -vcodec png -framerate {opts.Fps} -i - -c:v libx264 -pix_fmt yuv420p -crf 12 -preset ultrafast \"{outPath}\"",
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                }
+            };
+            ffProc.Start();
+
+            frameChannel = System.Threading.Channels.Channel.CreateBounded<byte[]>(
+                new System.Threading.Channels.BoundedChannelOptions(48)
+                {
+                    FullMode = System.Threading.Channels.BoundedChannelFullMode.Wait,
+                    SingleReader = true,
+                    SingleWriter = true
+                });
+
+            var stdin = ffProc.StandardInput.BaseStream;
+            var reader = frameChannel.Reader;
+            writerTask = Task.Run(async () =>
+            {
+                await foreach (var pngBytes in reader.ReadAllAsync())
+                {
+                    await stdin.WriteAsync(pngBytes, 0, pngBytes.Length);
+                }
+                await stdin.FlushAsync();
+                stdin.Close();
+            });
+
+            int captureStride = 1; // 1 = real-time 1x, 2 = 2x smooth speed during long waits, 3 = 3x
+            int tickCount = 0;
+            bool capturing = false;
+            using var rtb = new RenderTargetBitmap(new Avalonia.PixelSize(pxW, pxH), dpi);
+
+            void CaptureSingleFrame()
+            {
+                if (capturing || frameChannel is null) return;
+                capturing = true;
+                try
+                {
+                    rtb.Render(this);
+                    using var ms = new MemoryStream(180_000);
+                    rtb.Save(ms);
+                    frameChannel.Writer.TryWrite(ms.ToArray());
+                }
+                finally
+                {
+                    capturing = false;
+                }
+            }
+
+            timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(Math.Max(25, 1000.0 / opts.Fps)) };
+            timer.Tick += (_, _) =>
+            {
+                tickCount++;
+                if (captureStride > 1 && (tickCount % captureStride) != 0)
+                    return;
+                CaptureSingleFrame();
+            };
+
+            CaptureSingleFrame();
+            timer.Start();
+
+            Avalonia.Point CenterOf(Control ctrl, double dx = 0, double dy = 0)
+            {
+                var pt = ctrl.TranslatePoint(new Avalonia.Point(ctrl.Bounds.Width * 0.5 + dx, ctrl.Bounds.Height * 0.5 + dy), this);
+                return pt ?? new Avalonia.Point(curX, curY);
+            }
+
+            async Task GlideCursorAsync(Avalonia.Point target, int durationMs = 520)
+            {
+                double sx = curX, sy = curY;
+                int steps = Math.Max(6, (int)Math.Round(durationMs / (1000.0 / opts.Fps)));
+                for (int i = 1; i <= steps; i++)
+                {
+                    double t = (double)i / steps;
+                    // Smooth cubic ease-in-out
+                    double ease = t < 0.5 ? 4 * t * t * t : 1 - Math.Pow(-2 * t + 2, 3) / 2;
+                    SetCursor(sx + (target.X - sx) * ease, sy + (target.Y - sy) * ease);
+                    await Task.Delay(Math.Max(15, durationMs / steps));
+                }
+            }
+
+            async Task PulseClickAsync()
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    double t = i / 5.0;
+                    double size = 14 + t * 24;
+                    clickRing.Width = size;
+                    clickRing.Height = size;
+                    Canvas.SetLeft(clickRing, curX - size * 0.5 + 2);
+                    Canvas.SetTop(clickRing, curY - size * 0.5 + 2);
+                    clickRing.Opacity = (1.0 - t) * 0.9;
+                    await Task.Delay(32);
+                }
+                clickRing.Opacity = 0;
+            }
+
+            // 1. Live initial startup & PoB engine load (2x smooth speed so boot feels snappy)
+            captureStride = 2;
+            await vm.InitializeAsync();
+            await vm.WaitForBackgroundWarmupAsync();
+            captureStride = 1;
+            await Task.Delay(650);
+
+            // 2. Glide to "Refresh Prices", click it, and show live poe.ninja refresh
+            await GlideCursorAsync(CenterOf(RefreshEconomyButton), 560);
+            await PulseClickAsync();
+            vm.ForceEconomyRefresh = true;
+            var refreshTask = vm.RefreshEconomyCommand.CanExecute(null)
+                ? vm.RefreshEconomyCommand.ExecuteAsync(null)
+                : Task.CompletedTask;
+            // Gently drift cursor slightly downward while Cancel button appears in header
+            await GlideCursorAsync(new Avalonia.Point(curX, curY + 46), 340);
+            await refreshTask;
+            await Task.Delay(500);
+
+            // 3. Glide to "Draft Builds", click it, and capture the real live drafting progress bar (3x during sweep)
+            await GlideCursorAsync(CenterOf(UnifiedOptimizeButton), 520);
+            await PulseClickAsync();
+            captureStride = 3;
+            var draftTask = vm.UnifiedOptimizeCommand.CanExecute(null)
+                ? vm.UnifiedOptimizeCommand.ExecuteAsync(null)
+                : Task.CompletedTask;
+            await GlideCursorAsync(new Avalonia.Point(curX - 40, curY + 54), 320);
+            await draftTask;
+            captureStride = 1;
+            await Task.Delay(1300);
+
+            // 4. Glide down to click another drafted build in the table & inspect its breakdown live
+            if (vm.FilteredBuilds.Count >= 4)
+            {
+                var rowTarget = CenterOf(BuildsDataGrid, dx: -240, dy: 28);
+                await GlideCursorAsync(rowTarget, 560);
+                await PulseClickAsync();
+                vm.SelectedBuild = vm.FilteredBuilds[3];
+                await Task.Delay(1200);
+            }
+
+            // 5. Glide to Goal selector, switch to Boss Rusher, highlight top boss-DPS pick
+            await GlideCursorAsync(CenterOf(ChartAxisComboBox), 520);
+            await PulseClickAsync();
+            vm.SelectedChartAxisMode = "Boss Rusher";
+            var bossPick = vm.FilteredBuilds.OrderByDescending(b => b.PoBDps).FirstOrDefault();
+            if (bossPick is not null)
+                vm.SelectedBuild = bossPick;
+            await Task.Delay(1400);
+
+            // 6. Switch back to All-Rounder #1 Best Value pick for a clean loop end
+            await GlideCursorAsync(CenterOf(ChartAxisComboBox), 360);
+            await PulseClickAsync();
+            vm.SelectedChartAxisMode = "All-Rounder";
+            var topPick = vm.FilteredBuilds.FirstOrDefault(b => b.IsParetoOptimal)
+                ?? vm.FilteredBuilds.FirstOrDefault();
+            if (topPick is not null)
+                vm.SelectedBuild = topPick;
+            await GlideCursorAsync(new Avalonia.Point(opts.Width * 0.48, opts.Height * 0.45), 420);
+            await Task.Delay(1400);
+
+            timer.Stop();
+            frameChannel.Writer.Complete();
+            await writerTask;
+            await ffProc.WaitForExitAsync();
+            if (ffProc.ExitCode != 0)
+            {
+                string err = await ffProc.StandardError.ReadToEndAsync();
+                throw new InvalidOperationException($"ffmpeg exited with code {ffProc.ExitCode}: {err}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Live demo capture failed: {ex}");
+            Environment.ExitCode = 1;
+        }
+        finally
+        {
+            timer?.Stop();
+            frameChannel?.Writer.TryComplete();
+            if (writerTask is not null)
+            {
+                try { await writerTask; } catch { }
+            }
+            if (ffProc is not null)
+            {
+                try { if (!ffProc.HasExited) ffProc.Kill(entireProcessTree: true); } catch { }
+                ffProc.Dispose();
+            }
+            Close();
+        }
+    }
+
     private async Task RunAutomatedScreenshotCaptureAsync(MainViewModel vm, ScreenshotCaptureOptions opts)
     {
         try
         {
             await vm.WaitForBackgroundWarmupAsync();
-
-            if (opts.IsDemoStoryboard && !string.IsNullOrWhiteSpace(opts.DemoFramesDir))
-            {
-                Directory.CreateDirectory(opts.DemoFramesDir);
-
-                // Frame 1: Full drafted Build Finder (All-Rounder)
-                if (opts.MaxSkills > 0)
-                    vm.MaxSkillsToEvaluate = Math.Min(vm.MaxSkillsLimit, opts.MaxSkills);
-                if (vm.RunOptimizationCommand.CanExecute(null))
-                    await vm.RunOptimizationCommand.ExecuteAsync(null);
-
-                var topAllRounder = vm.FilteredBuilds.FirstOrDefault(b => b.IsParetoOptimal)
-                    ?? vm.FilteredBuilds.FirstOrDefault();
-                vm.SelectedBuild = topAllRounder;
-                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "01_finder_draft.png"), opts);
-
-                // Frame 2: Switch goal to Boss Rusher & highlight a different top-DPS boss killer
-                vm.SelectedChartAxisMode = "Boss Rusher";
-                await Task.Delay(120);
-                var bossPick = vm.FilteredBuilds
-                    .Where(b => b != topAllRounder)
-                    .OrderByDescending(b => b.PoBDps)
-                    .FirstOrDefault() ?? topAllRounder;
-                vm.SelectedBuild = bossPick;
-                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "02_finder_boss.png"), opts);
-
-                // Switch back to All-Rounder's #1 pick and click Refine -> View B (Existing Character Optimizer)
-                vm.SelectedChartAxisMode = "All-Rounder";
-                if (topAllRounder is not null)
-                    vm.SelectedBuild = topAllRounder;
-                await Task.Delay(100);
-                if (vm.SendSelectedBuildToOptimizerCommand.CanExecute(null))
-                    await vm.SendSelectedBuildToOptimizerCommand.ExecuteAsync(null);
-                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "03_optimizer_loaded.png"), opts);
-
-                // Frame 4: Unlock gear, gems & tree chips with a clear budget
-                vm.OptUseBudget = true;
-                vm.OptMaxBudgetChaos = 1500m;
-                vm.OptRegretBudget = 16m;
-                if (!vm.HasAnyOptUnlocked)
-                    vm.ToggleOptAllLockCommand.Execute(null);
-                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "04_optimizer_unlocked.png"), opts);
-
-                // Frame 5: Run Optimize Build -> live Upgrade Pareto Frontier + Live Character Diff preview
-                if (vm.UnifiedOptimizeCommand.CanExecute(null))
-                    await vm.UnifiedOptimizeCommand.ExecuteAsync(null);
-                var bestSug = vm.FilteredOptimizerSuggestions
-                    .FirstOrDefault(s => s.IsParetoOptimal && s.DeltaDpsPct > 1.0)
-                    ?? vm.FilteredOptimizerSuggestions.FirstOrDefault(s => s.DeltaDpsPct > 0)
-                    ?? vm.FilteredOptimizerSuggestions.FirstOrDefault();
-                if (bestSug is not null)
-                    vm.SelectedOptimizerSuggestion = bestSug;
-                await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "05_optimizer_results.png"), opts);
-
-                // Frame 6: Apply top upgrade -> Applied (1) badge, live Before -> After telemetry & Shopping List ready
-                if (bestSug is not null)
-                {
-                    await vm.ToggleApplyPerturbationAsync(bestSug);
-                    vm.SelectedOptimizerSuggestion = bestSug;
-                    await CaptureWindowPngAsync(Path.Combine(opts.DemoFramesDir, "06_optimizer_applied.png"), opts);
-                }
-
-                return;
-            }
 
             if (opts.RunDraft)
             {

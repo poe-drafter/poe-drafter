@@ -1650,6 +1650,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public Task WaitForBackgroundWarmupAsync()
         => _pobPool?.BackgroundWarmupTask ?? Task.CompletedTask;
 
+    /// <summary>
+    /// Clears previously restored UI build rows so live demo recordings show the authentic
+    /// fresh-launch state (empty Build Finder -> Refresh Prices -> Draft Builds -> results pop in).
+    /// Does not modify SQLite eval cache on disk.
+    /// </summary>
+    public void ResetDisplayedBuildsForDemo()
+    {
+        _finderBuilds.Clear();
+        _planBuilds.Clear();
+        _allBuilds.Clear();
+        FilteredBuilds.Clear();
+        SelectedBuild = null;
+        RefreshArchetypeDiscovery();
+        ChartNeedsRefresh?.Invoke(true);
+    }
+
     public async Task InitializeAsync()
     {
         BeginActivity("Starting Path of Building engine...", indeterminate: true, initialPercent: 10);

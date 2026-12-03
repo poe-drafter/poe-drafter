@@ -4,7 +4,7 @@
 
 No separate Path of Building installation, account login, or cloud API keys required.
 
-![PoE Drafter — Build Finder & Character Optimizer Demo](docs/demo.gif)
+![PoE Drafter — Build Finder Demo](docs/demo.gif)
 
 ## Download
 
