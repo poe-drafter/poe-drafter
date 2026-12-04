@@ -318,7 +318,7 @@ public sealed class EvalCacheRepository
             conn.Open();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT payload_json FROM catalog_cache WHERE cache_key = $k";
-            cmd.Parameters.AddWithValue("$k", "alg_v1|" + cacheKey);
+            cmd.Parameters.AddWithValue("$k", "alg_v2|" + cacheKey);
             var raw = cmd.ExecuteScalar() as string;
             if (string.IsNullOrWhiteSpace(raw)) return null;
             var u = JsonSerializer.Deserialize<Algebra.AlgebraicUniverse>(raw);
@@ -342,7 +342,7 @@ public sealed class EvalCacheRepository
                 conn.Open();
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "INSERT OR REPLACE INTO catalog_cache (cache_key, payload_json, updated_utc) VALUES ($k, $j, $t)";
-                cmd.Parameters.AddWithValue("$k", "alg_v1|" + cacheKey);
+                cmd.Parameters.AddWithValue("$k", "alg_v2|" + cacheKey);
                 cmd.Parameters.AddWithValue("$j", json);
                 cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
                 cmd.ExecuteNonQuery();
@@ -551,7 +551,7 @@ public sealed class EvalCacheRepository
     }
 
     public static string ComputeSkillProfileKey(string baselineHash, string skill, string weaponCat, bool exclAwak, bool exclExcep, bool useTwoHand = false, string offhandMode = "")
-        => Sha256Short($"P|{baselineHash}|{skill}|{weaponCat}|{(useTwoHand ? "2H" : (string.IsNullOrEmpty(offhandMode) ? "1H" : $"1H:{offhandMode}"))}|{exclAwak}|{exclExcep}");
+        => Sha256Short($"P2|{baselineHash}|{skill}|{weaponCat}|{(useTwoHand ? "2H" : (string.IsNullOrEmpty(offhandMode) ? "1H" : $"1H:{offhandMode}"))}|{exclAwak}|{exclExcep}");
 
     public bool TryGetSkillProfile(string key, out SkillBaseProfile? result)
     {

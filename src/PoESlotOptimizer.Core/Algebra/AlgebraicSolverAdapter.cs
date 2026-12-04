@@ -95,6 +95,45 @@ public static class AlgebraicSolverAdapter
             jac.DpsPerUnit["CritMultiplier:BASE"] = 0.0038;
         }
 
+        // Propagate PoB-measured skill-intrinsic resource-to-DPS elasticities (d ln DPS / d ln X)
+        // directly into the first-order Jacobian so downstream algebraic selectors value resource scaling automatically.
+        if (profile.StatDpsElasticities is { Count: > 0 })
+        {
+            double eLife = profile.LifeDpsElasticity;
+            if (Math.Abs(eLife) > 0.06)
+            {
+                jac.DpsPerUnit["Life:INC"] = eLife / 220.0;
+                jac.DpsPerUnit["Life:BASE"] = eLife / 1900.0;
+            }
+            double eEs = profile.EsDpsElasticity;
+            if (Math.Abs(eEs) > 0.06)
+            {
+                jac.DpsPerUnit["EnergyShield:INC"] = eEs / 220.0;
+                jac.DpsPerUnit["EnergyShield:BASE"] = eEs / 1400.0;
+            }
+            double eMana = profile.ManaDpsElasticity;
+            if (Math.Abs(eMana) > 0.06)
+            {
+                jac.DpsPerUnit["Mana:INC"] = eMana / 200.0;
+                jac.DpsPerUnit["Mana:BASE"] = eMana / 900.0;
+            }
+            double eArm = profile.ArmourDpsElasticity;
+            if (Math.Abs(eArm) > 0.06)
+                jac.DpsPerUnit["Armour:INC"] = eArm / 200.0;
+            double eEva = profile.EvasionDpsElasticity;
+            if (Math.Abs(eEva) > 0.06)
+                jac.DpsPerUnit["Evasion:INC"] = eEva / 200.0;
+            double eStr = profile.StrDpsElasticity;
+            if (Math.Abs(eStr) > 0.06)
+                jac.DpsPerUnit["Str:BASE"] = eStr / 260.0;
+            double eDex = profile.DexDpsElasticity;
+            if (Math.Abs(eDex) > 0.06)
+                jac.DpsPerUnit["Dex:BASE"] = eDex / 260.0;
+            double eInt = profile.IntDpsElasticity;
+            if (Math.Abs(eInt) > 0.06)
+                jac.DpsPerUnit["Int:BASE"] = eInt / 260.0;
+        }
+
         // Defense elasticities from defense shell
         double ehpMult = buildEhp ? 1.0 : 0.45;
         bool isEsOnly = defenseProfile.Contains("CI", StringComparison.OrdinalIgnoreCase);
@@ -410,5 +449,238 @@ public static class AlgebraicSolverAdapter
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Detects whether any equipped unique introduces a state-dependent coupling morphism
+    /// (PerStat / Multiplier / Override / Flag on core character resource pools) that can
+    /// change the local sensitivity tangent J(x) of DPS with respect to character resources.
+    /// Contains ZERO hardcoded entity names.
+    /// </summary>
+    public static bool HasStateCouplingTransform(
+        IEnumerable<string> equippedUniqueNames,
+        StatCouplingCategory? category)
+    {
+        if (category is null) return false;
+        var u = category.Universe;
+        foreach (var name in equippedUniqueNames)
+        {
+            var ent = u.FindEntity("UniqueItem", name);
+            if (ent is null) continue;
+            foreach (var atom in ent.Atoms)
+            {
+                if (atom.Coupling is CouplingKind.PerStat or CouplingKind.Multiplier)
+                    return true;
+                if (atom.Op is ModOp.Override or ModOp.Flag)
+                {
+                    string stat = u.GetStatName(atom.StatId);
+                    if (stat.Equals("Life", StringComparison.OrdinalIgnoreCase)
+                        || stat.Equals("EnergyShield", StringComparison.OrdinalIgnoreCase)
+                        || stat.Equals("Mana", StringComparison.OrdinalIgnoreCase)
+                        || stat.Equals("Armour", StringComparison.OrdinalIgnoreCase)
+                        || stat.Equals("Evasion", StringComparison.OrdinalIgnoreCase)
+                        || stat.Contains("Convert", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true if a live PoB SensitivityJacobian exhibits nontrivial DPS sensitivity
+    /// to any core character resource or attribute axis.
+    /// </summary>
+    public static bool HasLiveResourceDpsCoupling(SensitivityJacobian? liveJacobian)
+    {
+        if (liveJacobian is null || !liveJacobian.Success) return false;
+        var g = liveJacobian.DpsPerUnit;
+        return Math.Abs(g.GetValueOrDefault("Life:INC")) > 0.0004
+            || Math.Abs(g.GetValueOrDefault("Life:BASE")) > 0.00004
+            || Math.Abs(g.GetValueOrDefault("EnergyShield:INC")) > 0.0004
+            || Math.Abs(g.GetValueOrDefault("EnergyShield:BASE")) > 0.00004
+            || Math.Abs(g.GetValueOrDefault("Mana:INC")) > 0.0004
+            || Math.Abs(g.GetValueOrDefault("Armour:INC")) > 0.0004
+            || Math.Abs(g.GetValueOrDefault("Evasion:INC")) > 0.0004
+            || Math.Abs(g.GetValueOrDefault("Str:BASE")) > 0.00035
+            || Math.Abs(g.GetValueOrDefault("Dex:BASE")) > 0.00035
+            || Math.Abs(g.GetValueOrDefault("Int:BASE")) > 0.00035;
+    }
+
+    /// <summary>
+    /// First-order tangent-space pullback of skill-intrinsic and/or live-Jacobian resource-to-DPS
+    /// elasticities onto every UniqueItem in a skill's ModFeatureDomain:
+    ///   delta(ln DPS)(u) = sum_X  epsilon_X * delta(ln X)(u)
+    /// where epsilon_X = d(ln DPS)/d(ln X) is measured directly by PoB finite-difference probes
+    /// (zero hardcoded items or skills). Positive contributors gain log-more DPS (enabling them to
+    /// pass offense screening and compete in beam search); negative contributors (e.g. reduced max
+    /// resource pools) are automatically penalized.
+    /// </summary>
+    public static int ApplySkillElasticityPullbackToDomain(
+        ModFeatureDomain domain,
+        SkillBaseProfile profile,
+        StatCouplingCategory? category,
+        SensitivityJacobian? liveJacobian = null)
+    {
+        if (category is null) return 0;
+
+        static float MergeElasticity(float baselineElast, double liveIncGrad, double incRef, double liveBaseGrad, double baseRef)
+        {
+            double fromLive = 0.0;
+            double eInc = liveIncGrad * incRef;
+            double eBase = liveBaseGrad * baseRef;
+            if (Math.Abs(eInc) >= Math.Abs(eBase)) fromLive = eInc;
+            else fromLive = eBase;
+
+            // Live tangent supersedes when stronger in magnitude (e.g. item-induced resource->DPS coupling)
+            float merged = Math.Abs(fromLive) > Math.Abs(baselineElast) ? (float)fromLive : baselineElast;
+            return Math.Clamp(merged, -2.0f, 2.5f);
+        }
+
+        var g = liveJacobian is { Success: true } ? liveJacobian.DpsPerUnit : null;
+        float eLife = MergeElasticity(profile.LifeDpsElasticity,
+            g?.GetValueOrDefault("Life:INC") ?? 0.0, 220.0,
+            g?.GetValueOrDefault("Life:BASE") ?? 0.0, 1900.0);
+        float eEs = MergeElasticity(profile.EsDpsElasticity,
+            g?.GetValueOrDefault("EnergyShield:INC") ?? 0.0, 220.0,
+            g?.GetValueOrDefault("EnergyShield:BASE") ?? 0.0, 1400.0);
+        float eMana = MergeElasticity(profile.ManaDpsElasticity,
+            g?.GetValueOrDefault("Mana:INC") ?? 0.0, 200.0,
+            0.0, 900.0);
+        float eArm = MergeElasticity(profile.ArmourDpsElasticity,
+            g?.GetValueOrDefault("Armour:INC") ?? 0.0, 200.0, 0.0, 6000.0);
+        float eEva = MergeElasticity(profile.EvasionDpsElasticity,
+            g?.GetValueOrDefault("Evasion:INC") ?? 0.0, 200.0, 0.0, 6000.0);
+        float eStr = MergeElasticity(profile.StrDpsElasticity, 0.0, 100.0, g?.GetValueOrDefault("Str:BASE") ?? 0.0, 260.0);
+        float eDex = MergeElasticity(profile.DexDpsElasticity, 0.0, 100.0, g?.GetValueOrDefault("Dex:BASE") ?? 0.0, 260.0);
+        float eInt = MergeElasticity(profile.IntDpsElasticity, 0.0, 100.0, g?.GetValueOrDefault("Int:BASE") ?? 0.0, 260.0);
+
+        const float minThreshold = 0.08f;
+        bool anyActive = MathF.Abs(eLife) >= minThreshold
+            || MathF.Abs(eEs) >= minThreshold
+            || MathF.Abs(eMana) >= minThreshold
+            || MathF.Abs(eArm) >= minThreshold
+            || MathF.Abs(eEva) >= minThreshold
+            || MathF.Abs(eStr) >= minThreshold
+            || MathF.Abs(eDex) >= minThreshold
+            || MathF.Abs(eInt) >= minThreshold;
+        if (!anyActive) return 0;
+
+        static float SafeLogDelta(float delta, float refPool)
+        {
+            if (MathF.Abs(delta) < 1e-4f || refPool <= 0f) return 0f;
+            float ratio = Math.Clamp(1.0f + delta / refPool, 0.20f, 3.50f);
+            return MathF.Log(ratio);
+        }
+
+        var universe = category.Universe;
+        int updated = 0;
+
+        foreach (var ent in universe.GetEntitiesByKind("UniqueItem"))
+        {
+            if (string.IsNullOrEmpty(ent.Name) || ent.Atoms.Count == 0) continue;
+
+            float flatLife = 0f, incLife = 0f, moreLife = 0f;
+            float flatEs = 0f, incEs = 0f, moreEs = 0f;
+            float flatMana = 0f, incMana = 0f, moreMana = 0f;
+            float flatArm = 0f, incArm = 0f;
+            float flatEva = 0f, incEva = 0f;
+            float flatStr = 0f, incStr = 0f;
+            float flatDex = 0f, incDex = 0f;
+            float flatInt = 0f, incInt = 0f;
+
+            foreach (var atom in ent.Atoms)
+            {
+                if (atom.Coupling != CouplingKind.None) continue;
+                if (atom.ModFlags != 0 || atom.KeywordFlags != 0) continue;
+
+                string stat = universe.GetStatName(atom.StatId);
+                if (stat.Length == 0) continue;
+                float val = atom.Value;
+
+                if (stat.Equals("Life", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatLife += val;
+                    else if (atom.Op == ModOp.Inc) incLife += val;
+                    else if (atom.Op == ModOp.More) moreLife += val;
+                }
+                else if (stat.Equals("EnergyShield", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatEs += val;
+                    else if (atom.Op == ModOp.Inc) incEs += val;
+                    else if (atom.Op == ModOp.More) moreEs += val;
+                }
+                else if (stat.Equals("Mana", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatMana += val;
+                    else if (atom.Op == ModOp.Inc) incMana += val;
+                    else if (atom.Op == ModOp.More) moreMana += val;
+                }
+                else if (stat.Equals("Armour", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatArm += val;
+                    else if (atom.Op == ModOp.Inc) incArm += val;
+                }
+                else if (stat.Equals("Evasion", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatEva += val;
+                    else if (atom.Op == ModOp.Inc) incEva += val;
+                }
+                else if (stat.Equals("Str", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatStr += val;
+                    else if (atom.Op == ModOp.Inc) incStr += val;
+                }
+                else if (stat.Equals("Dex", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatDex += val;
+                    else if (atom.Op == ModOp.Inc) incDex += val;
+                }
+                else if (stat.Equals("Int", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base) flatInt += val;
+                    else if (atom.Op == ModOp.Inc) incInt += val;
+                }
+            }
+
+            // Core PoB attribute-to-resource identities (Str -> Life, Int -> ES/Mana)
+            flatLife += flatStr * 0.5f;
+            incEs += flatInt * 0.2f;
+            flatMana += flatInt * 0.5f;
+
+            float dLogDps = 0f;
+            if (MathF.Abs(eLife) >= minThreshold)
+                dLogDps += eLife * (SafeLogDelta(flatLife, 1900f) + SafeLogDelta(incLife, 220f) + SafeLogDelta(moreLife, 100f));
+            if (MathF.Abs(eEs) >= minThreshold)
+                dLogDps += eEs * (SafeLogDelta(flatEs, 1400f) + SafeLogDelta(incEs, 220f) + SafeLogDelta(moreEs, 100f));
+            if (MathF.Abs(eMana) >= minThreshold)
+                dLogDps += eMana * (SafeLogDelta(flatMana, 900f) + SafeLogDelta(incMana, 200f) + SafeLogDelta(moreMana, 100f));
+            if (MathF.Abs(eArm) >= minThreshold)
+                dLogDps += eArm * (SafeLogDelta(flatArm, 6000f) + SafeLogDelta(incArm, 200f));
+            if (MathF.Abs(eEva) >= minThreshold)
+                dLogDps += eEva * (SafeLogDelta(flatEva, 6000f) + SafeLogDelta(incEva, 200f));
+            if (MathF.Abs(eStr) >= minThreshold)
+                dLogDps += eStr * (SafeLogDelta(flatStr, 260f) + SafeLogDelta(incStr, 100f));
+            if (MathF.Abs(eDex) >= minThreshold)
+                dLogDps += eDex * (SafeLogDelta(flatDex, 260f) + SafeLogDelta(incDex, 100f));
+            if (MathF.Abs(eInt) >= minThreshold)
+                dLogDps += eInt * (SafeLogDelta(flatInt, 260f) + SafeLogDelta(incInt, 100f));
+
+            if (MathF.Abs(dLogDps) < 0.015f) continue;
+            dLogDps = Math.Clamp(dLogDps, -1.25f, 1.25f);
+
+            domain.UniqueGlobalFeatures.TryGetValue(ent.Name, out var gVec);
+            gVec.LogMoreHitGeneric += dLogDps;
+            if (profile.IsDoT) gVec.LogMoreAilmentGeneric += dLogDps;
+            domain.UniqueGlobalFeatures[ent.Name] = gVec;
+
+            domain.UniqueFeatures.TryGetValue(ent.Name, out var fVec);
+            fVec.LogMoreHitGeneric += dLogDps;
+            if (profile.IsDoT) fVec.LogMoreAilmentGeneric += dLogDps;
+            domain.UniqueFeatures[ent.Name] = fVec;
+            updated++;
+        }
+
+        return updated;
     }
 }

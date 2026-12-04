@@ -1115,6 +1115,20 @@ public sealed class PoBWorkerPool : IDisposable
             }
         }
 
+        var statElasticities = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("StatDpsElasticities", out var elObj) && elObj.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var prop in elObj.EnumerateObject())
+            {
+                if (prop.Value.ValueKind == JsonValueKind.Number)
+                {
+                    float val = (float)prop.Value.GetDouble();
+                    if (MathF.Abs(val) > 0.01f)
+                        statElasticities[prop.Name] = val;
+                }
+            }
+        }
+
         return new SkillBaseProfile
         {
             SkillName = skillGemName,
@@ -1149,7 +1163,8 @@ public sealed class PoBWorkerPool : IDisposable
             BaselineWeaponPhysAvg = (float)GetDouble(root, "BaselineWeaponPhysAvg"),
             BaselineWeaponAps = (float)GetDouble(root, "BaselineWeaponAps"),
             BaselineWeaponCrit = (float)GetDouble(root, "BaselineWeaponCrit"),
-            CompatibleSupports = compat
+            CompatibleSupports = compat,
+            StatDpsElasticities = statElasticities
         };
     }
 

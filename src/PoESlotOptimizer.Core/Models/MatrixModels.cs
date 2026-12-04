@@ -477,6 +477,28 @@ public sealed class SkillBaseProfile
     public float BaselineWeaponAps { get; set; }
     public float BaselineWeaponCrit { get; set; }
     public float BaseSkillDamageMult { get; set; } = 1.0f;
+    /// <summary>
+    /// Self-discovered dimensionless PoB log-log DPS elasticities d(ln DPS)/d(ln Stat)
+    /// probed directly in LuaJIT for core resources &amp; attributes (Life, EnergyShield, Mana,
+    /// Armour, Evasion, Str, Dex, Int). Zero hardcoded skill-name lists!
+    /// </summary>
+    public Dictionary<string, float> StatDpsElasticities { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public float GetStatDpsElasticity(string statName)
+        => StatDpsElasticities is not null && StatDpsElasticities.TryGetValue(statName, out var e) ? e : 0f;
+
+    public float LifeDpsElasticity => GetStatDpsElasticity("Life");
+    public float EsDpsElasticity => GetStatDpsElasticity("EnergyShield");
+    public float ManaDpsElasticity => GetStatDpsElasticity("Mana");
+    public float ArmourDpsElasticity => GetStatDpsElasticity("Armour");
+    public float EvasionDpsElasticity => GetStatDpsElasticity("Evasion");
+    public float StrDpsElasticity => GetStatDpsElasticity("Str");
+    public float DexDpsElasticity => GetStatDpsElasticity("Dex");
+    public float IntDpsElasticity => GetStatDpsElasticity("Int");
+    public bool HasIntrinsicResourceScaling =>
+        LifeDpsElasticity >= 0.15f || EsDpsElasticity >= 0.15f || ManaDpsElasticity >= 0.15f
+        || ArmourDpsElasticity >= 0.15f || EvasionDpsElasticity >= 0.15f;
+
     public List<string> CompatibleSupports { get; set; } = new();
 
     public SkillBaseProfile CloneWithCompatibleSupports(List<string> compatibleSupports)

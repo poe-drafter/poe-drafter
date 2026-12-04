@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using PoESlotOptimizer.Core.Algebra;
+using PoESlotOptimizer.Core.Engine;
 using PoESlotOptimizer.Core.Models;
 using PoESlotOptimizer.Core.PoB;
 using Xunit;
@@ -38,7 +39,9 @@ public sealed class AlgebraicEngineTests
             "Chaos Inoculation", "Ghost Dance", "Iron Reflexes", "Mind Over Matter",
             "Pain Attunement", "Resolute Technique", "Elemental Overload",
             "Trickster", "Deadeye", "Hierophant", "Inquisitor", "Occultist", "Slayer",
-            "Determination", "Hatred", "Wrath", "Anger", "Discipline", "Grace"
+            "Determination", "Hatred", "Wrath", "Anger", "Discipline", "Grace",
+            "Blood Sacrament", "Relic of the Pact", "Kaom's Heart", "Ming's Heart",
+            "Righteous Fire", "Shield Crush"
         ];
 
         var csFiles = Directory.GetFiles(algebraDir, "*.cs").ToList();
@@ -215,5 +218,83 @@ public sealed class AlgebraicEngineTests
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             if (File.Exists(tmpDb)) File.Delete(tmpDb);
         }
+    }
+
+    [Fact]
+    public async Task LivePoB_DifferentiableSkillElasticities_And_ItemGrantedLegality_OptimizeBloodSacramentSystemically()
+    {
+        using var pool = await PoBWorkerPool.CreateAsync(workerCount: 2);
+        var catalog = await pool.LoadCatalogAsync();
+        var universe = await pool.ExportAlgebraicUniverseAsync();
+
+        // 1. Verify AlgebraicUniverse exports item-granted active skill with exact PoB SkillTypes
+        var bsEnt = universe.FindEntity("ActiveSkill", "Blood Sacrament [Relic of the Pact]");
+        Assert.NotNull(bsEnt);
+        Assert.Equal("ItemGranted", bsEnt!.SubKind);
+        Assert.Equal("Weapon 1", bsEnt.Slot);
+        int channelTypeId = universe.FindSkillTypeId("Channel");
+        int triggerableTypeId = universe.FindSkillTypeId("Triggerable");
+        int totemableTypeId = universe.FindSkillTypeId("Totemable");
+        Assert.Contains(channelTypeId, bsEnt.SkillTypes);
+        Assert.DoesNotContain(triggerableTypeId, bsEnt.SkillTypes);
+        Assert.DoesNotContain(totemableTypeId, bsEnt.SkillTypes);
+
+        // 2. Verify self-aware PoB finite-difference skill-intrinsic elasticities (zero hardcoding!)
+        var bsSkill = catalog.ActiveSkills.FirstOrDefault(s => s.Name.Equals("Blood Sacrament [Relic of the Pact]", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(bsSkill);
+        var baseline = new BaselineConfig { GearTier = 2 };
+
+        var bsProfile = await pool.GetSkillBaseProfileAsync(
+            bsSkill!.Name, "Wand", false, baseline, Array.Empty<string>(), false, false,
+            grantedByUniqueName: bsSkill.GrantedByUniqueName,
+            grantedSkillId: bsSkill.GrantedSkillId,
+            grantedSkillLevel: bsSkill.GrantedSkillLevel);
+        Assert.NotNull(bsProfile);
+        _output.WriteLine($"[Blood Sacrament Profile] BaseDPS={bsProfile!.BaseCombinedDps:N0} | Elasticities: {string.Join(", ", bsProfile.StatDpsElasticities.Select(kv => $"{kv.Key}={kv.Value:F2}"))}");
+        Assert.True(bsProfile.LifeDpsElasticity > 0.50f, $"Expected Blood Sacrament LifeDpsElasticity > 0.50, got {bsProfile.LifeDpsElasticity:F3}");
+
+        var rfProfile = await pool.GetSkillBaseProfileAsync("Righteous Fire", "Sceptre", false, baseline, Array.Empty<string>(), false, false);
+        Assert.NotNull(rfProfile);
+        _output.WriteLine($"[Righteous Fire Profile] BaseDPS={rfProfile!.BaseCombinedDps:N0} | Elasticities: {string.Join(", ", rfProfile.StatDpsElasticities.Select(kv => $"{kv.Key}={kv.Value:F2}"))}");
+        Assert.True(rfProfile.LifeDpsElasticity > 0.30f, $"Expected Righteous Fire LifeDpsElasticity > 0.30, got {rfProfile.LifeDpsElasticity:F3}");
+
+        var cycProfile = await pool.GetSkillBaseProfileAsync("Cyclone", "Two Hand Sword", true, baseline, Array.Empty<string>(), false, false);
+        Assert.NotNull(cycProfile);
+        _output.WriteLine($"[Cyclone Profile] BaseDPS={cycProfile!.BaseCombinedDps:N0} | Elasticities: {string.Join(", ", cycProfile.StatDpsElasticities.Select(kv => $"{kv.Key}={kv.Value:F2}"))}");
+        Assert.True(MathF.Abs(cycProfile.LifeDpsElasticity) < 0.08f, $"Expected Cyclone LifeDpsElasticity ~ 0, got {cycProfile.LifeDpsElasticity:F3}");
+
+        // 3. Verify end-to-end SlotOptimizerEngine build for Blood Sacrament [Relic of the Pact]
+        var engine = new SlotOptimizerEngine(pool);
+        var settings = new OptimizerSettings
+        {
+            SkillFilter = "Blood Sacrament",
+            UseMaxBudget = true,
+            MaxBudgetChaos = 3000.0, // ~20d
+            RequireLivePrices = false,
+            HideScarceItems = false,
+            BuildEhp = true,
+            AutoSolvePassiveTree = true,
+            EnableFactorGraphCombos = true,
+            MaxUniqueSlots = 4
+        };
+        var bsBuilds = await engine.RunOptimizationAsync(catalog, economy: null, settings);
+        _output.WriteLine($"[Blood Sacrament Engine] Count={bsBuilds.Count} | LastSkillError='{engine.LastSkillError}'");
+        Assert.NotEmpty(bsBuilds);
+        var best = bsBuilds.OrderByDescending(b => b.EffectiveDps).First();
+
+        _output.WriteLine($"[Blood Sacrament Draft]");
+        _output.WriteLine($"  Skill={best.SkillName} | Combo='{best.ComboLabel}' | Ascendancy={best.SolvedTree?.AscendancyName} | MainSlot={best.MainSkillSlot}");
+        _output.WriteLine($"  Supports ({best.SupportGemNames.Count}): {string.Join(", ", best.SupportGemNames)}");
+        _output.WriteLine($"  Uniques: {best.UniquesSummary}");
+        _output.WriteLine($"  PoBDps={best.PoBDps:N0} | EffDps={best.EffectiveDps:N0} | Life={best.Life:N0} | ES={best.EnergyShield:N0} | eHP={best.EffectiveHealthPool:N0}");
+        _output.WriteLine($"  MaxHits: Phys={best.PhysMaxHit:N0}, Ele={best.EleMaxHit:N0}, Chaos={best.ChaosMaxHit:N0} | Warnings='{best.FeasibilityWarnings}'");
+
+        Assert.DoesNotContain("CoC", best.ComboLabel, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Totem", best.ComboLabel, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Brand", best.ComboLabel, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Weapon 1", best.MainSkillSlot);
+        Assert.True(best.SupportGemNames.Count <= 3, $"Relic of the Pact is a 1H Wand (max 3 supports), got {best.SupportGemNames.Count}: {string.Join(", ", best.SupportGemNames)}");
+        Assert.DoesNotContain("Ming's Heart", best.UniquesSummary, StringComparison.OrdinalIgnoreCase);
+        Assert.True(best.Life >= 3000, $"Expected Life-stacked Blood Sacrament (>= 3000 Life), got {best.Life:N0}");
     }
 }

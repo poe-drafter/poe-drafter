@@ -1086,6 +1086,14 @@ local function handleCatalog()
                                                 if st[SkillType.Cold] then table.insert(tagList, "Cold") end
                                                 if st[SkillType.Lightning] then table.insert(tagList, "Lightning") end
                                                 if st[SkillType.Chaos] then table.insert(tagList, "Chaos") end
+                                                if st[SkillType.Channel] then table.insert(tagList, "Channel") end
+                                                if st[SkillType.Brand] then table.insert(tagList, "Brand") end
+                                                if st[SkillType.Slam] then table.insert(tagList, "Slam") end
+                                                if st[SkillType.DestroysCorpse] then table.insert(tagList, "DestroysCorpse") end
+                                                if st[SkillType.Triggerable] then table.insert(tagList, "Triggerable") end
+                                                if st[SkillType.Totemable] then table.insert(tagList, "Totemable") end
+                                                if st[SkillType.HasReservation] then table.insert(tagList, "HasReservation") end
+                                                if st[SkillType.DisallowTriggerSupports] or st[SkillType.InbuiltTrigger] then table.insert(tagList, "NoTrigger") end
 
                                                 table.insert(activeSkills, {
                                                     GemId = "ItemSkill:" .. sid,
@@ -2295,6 +2303,9 @@ local function setupSkillGroups(skillGemName, supportGemNames, gemLevel, gemQual
                 enableGlobal2 = true,
                 count = (skillCount and skillCount > 1) and skillCount or 1,
             }
+            if stageCount and stageCount > 0 then
+                grantedInst.skillStageCount = stageCount
+            end
             local gGrp = {
                 enabled = true,
                 includeInFullDPS = includeFull == true,
@@ -2758,6 +2769,35 @@ fastCalcOutput = function(override, computeFullDps)
     env.triggerSourceCache = { }
     calcs.perform(env)
     local out = env.player.output or {}
+
+    -- Generic physical legality clamp for multi-stage reservation skills (zero hardcoded skill names!):
+    -- When PoB's default max stage count causes total Life reservation >= 100% (e.g. support cost/reservation
+    -- multipliers pushing a channelling reservation skill past 100% Life), compute the highest physically
+    -- feasible stage count (< 100% Life reserved) directly from PoB's own per-stage reservation telemetry.
+    local ms = env and env.player and env.player.mainSkill
+    local msSrc = ms and ms.activeEffect and ms.activeEffect.srcInstance
+    local msTypes = ms and ms.skillTypes
+    local msFlags = ms and ms.skillFlags
+    if ms and msSrc and msFlags and msFlags.multiStage and msTypes and SkillType.HasReservation and msTypes[SkillType.HasReservation]
+        and (not msSrc.skillStageCount or msSrc.skillStageCount <= 0)
+        and (tonumber(out.LifeReservedPercent) or 0) >= 100 then
+        local skResPct = tonumber(ms.skillData and ms.skillData.LifeReservedPercent) or 0
+        local stagesUsed = (tonumber(ms.activeStageCount) or 0) + 1
+        if skResPct > 0 and stagesUsed > 1 then
+            local perStagePct = skResPct / stagesUsed
+            local totalResPct = tonumber(env.player.reserved_LifePercent) or skResPct
+            local otherResPct = math.max(0, totalResPct - skResPct)
+            local maxLegalStages = math.max(1, math.floor((99.9 - otherResPct) / perStagePct))
+            if maxLegalStages < stagesUsed then
+                msSrc.skillStageCount = maxLegalStages
+                env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override)
+                env.triggerSourceCache = { }
+                calcs.perform(env)
+                out = env.player.output or {}
+            end
+        end
+    end
+
     if computeFullDps then
         local fullDPS = calcs.calcFullDPS(build, "CALCULATOR", override or {}, {
             cachedPlayerDB = cachedPlayerDB,
@@ -4925,6 +4965,53 @@ local function handleSkillBaseProfile(req)
     local isRetal = (mainSkill.skillTypes and SkillType.Retaliation and mainSkill.skillTypes[SkillType.Retaliation]) == true
     local baseSpeed = (tonumber(out.Speed) or 1.0) / (1.0 + (b.BaselineIncSpeedPct or 40) / 100.0)
     local baseCrit = critC / math.max(1.0, 1.0 + (b.BaselineIncCritPct or 200) / 100.0)
+    local baseCombDps = tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 0
+
+    -- Self-aware skill-intrinsic Jacobian probe (zero hardcoding!):
+    -- Measures exact dimensionless log-log elasticity d(ln DPS) / d(ln Stat) for core character resources & attributes.
+    -- Automatically discovers Life->DPS (Blood Sacrament, RF, Dark Pact, Forbidden Rite), ES->DPS, Mana->DPS (Manabond),
+    -- Armour/Evasion->DPS, and Attribute->DPS for any current or future PoE skill!
+    local statElasticities = {}
+    if baseCombDps > 10 then
+        local calcs = build.calcsTab and build.calcsTab.calcs
+        if calcs then
+            local logBaseDps = math.log(baseCombDps)
+            local probeAxes = {
+                { "Life",         "Life",         "BASE", 500,  tonumber(out.Life) or 0 },
+                { "EnergyShield", "EnergyShield", "BASE", 500,  tonumber(out.EnergyShield) or 0 },
+                { "Mana",         "Mana",         "BASE", 400,  tonumber(out.Mana) or 0 },
+                { "Armour",       "Armour",       "BASE", 2000, tonumber(out.Armour) or 0 },
+                { "Evasion",      "Evasion",      "BASE", 2000, tonumber(out.Evasion) or 0 },
+                { "Str",          "Str",          "BASE", 120,  tonumber(out.Str) or 0 },
+                { "Dex",          "Dex",          "BASE", 120,  tonumber(out.Dex) or 0 },
+                { "Int",          "Int",          "BASE", 120,  tonumber(out.Int) or 0 },
+            }
+            for _, pa in ipairs(probeAxes) do
+                local key, mName, mType, delta, baseStat = pa[1], pa[2], pa[3], pa[4], pa[5]
+                local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR")
+                if okP and envP and envP.player and envP.player.modDB then
+                    envP.player.modDB:NewMod(mName, mType, delta, "SkillElasticityProbe")
+                    local okRun = pcall(calcs.perform, envP)
+                    if okRun and envP.player.output then
+                        local outP = envP.player.output
+                        local dpsP = tonumber(outP.CombinedDPS) or tonumber(outP.TotalDPS) or 0
+                        local statP = tonumber(outP[key]) or 0
+                        if dpsP > 10 and statP > baseStat + 1 then
+                            local effBase = math.max(baseStat, 100.0)
+                            local dLogDps = math.log(dpsP) - logBaseDps
+                            local dLogStat = math.log(math.max(statP, effBase + 1.0) / effBase)
+                            if dLogStat > 0.01 then
+                                local elas = dLogDps / dLogStat
+                                if elas > 0.04 or elas < -0.04 then
+                                    statElasticities[key] = math.max(-2.0, math.min(3.0, elas))
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
 
     return {
         Success = true,
@@ -4956,10 +5043,11 @@ local function handleSkillBaseProfile(req)
         BasePoisonChance = (tonumber(out.PoisonChance) or 0) / 100.0,
         BaseIgniteChance = (tonumber(out.IgniteChance) or 0) / 100.0,
         BaseBleedChance = (tonumber(out.BleedChance) or 0) / 100.0,
-        BaseCombinedDps = tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 0,
+        BaseCombinedDps = baseCombDps,
         BaselineWeaponPhysAvg = wd and (((wd.PhysicalMin or 0) + (wd.PhysicalMax or 0)) * 0.5) or 0,
         BaselineWeaponAps = wd and (wd.AttackRate or 1.3) or 1.3,
         BaselineWeaponCrit = wd and ((wd.CritChance or 7.0) / 100.0) or 0.07,
+        StatDpsElasticities = statElasticities,
         CompatibleSupports = compat
     }
 end
@@ -5406,6 +5494,56 @@ local function handleExportAlgebraicIR()
                                 AddSkillTypes = {},
                                 Atoms = atoms
                             })
+
+                            -- Also export item-granted damaging skills (e.g. Blood Sacrament [Relic of the Pact],
+                            -- Death Aura [Death's Oath], Icestorm [The Whispering Ice]) into AlgebraicUniverse
+                            -- with their exact PoB SkillTypes & ModAtoms!
+                            if type(item.grantedSkills) == "table" and data.skills then
+                                for _, gs in ipairs(item.grantedSkills) do
+                                    local sid = type(gs) == "table" and gs.skillId or nil
+                                    local ge = sid and data.skills[sid] or nil
+                                    if ge and ge.name and not ge.support then
+                                        local st = ge.skillTypes or {}
+                                        local isAtk = st[SkillType.Attack] == true
+                                        local isSp = st[SkillType.Spell] == true
+                                        local isDmg = st[SkillType.Damage] == true or isAtk or st[SkillType.DamageOverTime] == true or st[SkillType.CausesBurning] == true
+                                        local isMin = st[SkillType.Minion] == true or st[SkillType.CreatesMinion] == true
+                                        local isCur = st[SkillType.Curse] == true or st[SkillType.AppliesCurse] == true
+                                        local isGrd = st[SkillType.Guard] == true
+                                        local isWc = st[SkillType.Warcry] == true
+                                        local dispName = ge.name .. " [" .. item.title .. "]"
+                                        if isDmg and (isAtk or isSp) and not isMin and not isCur and not isGrd and not isWc and not seenGem[dispName] then
+                                            seenGem[dispName] = true
+                                            local mlG = new("ModList"):ModList()
+                                            local okG = pcall(function()
+                                                calcs.mergeSkillInstanceMods(nil, mlG, {
+                                                    grantedEffect = ge,
+                                                    level = tonumber(gs.level) or 20,
+                                                    quality = 0,
+                                                    qualityId = "Default"
+                                                })
+                                            end)
+                                            table.insert(entities, {
+                                                Id = "ItemSkill:" .. sid .. ":" .. item.title,
+                                                Name = dispName,
+                                                Kind = "ActiveSkill",
+                                                SubKind = "ItemGranted",
+                                                Slot = slotName,
+                                                Group = item.title,
+                                                Tier = 0,
+                                                NodeId = 0,
+                                                RawLine = "",
+                                                WeaponTypes = {},
+                                                SkillTypes = collectSkillTypeIds(st),
+                                                RequireSkillTypes = {},
+                                                ExcludeSkillTypes = {},
+                                                AddSkillTypes = {},
+                                                Atoms = okG and extractAtomsFromModList(mlG) or {}
+                                            })
+                                        end
+                                    end
+                                end
+                            end
                         end
                     end
                 end
@@ -5674,6 +5812,24 @@ local function handleCalcSensitivity(req)
     end
 
     local baseDps, baseEhp, baseMh, baseOut, mainSk = evalOutput(nil)
+    -- Clamp overshot multi-stage reservation skills to max physically legal stage count before sensitivity probes
+    local msSrc = mainSk and mainSk.activeEffect and mainSk.activeEffect.srcInstance
+    local msTypes = mainSk and mainSk.skillTypes
+    local msFlags = mainSk and mainSk.skillFlags
+    if mainSk and msSrc and msFlags and msFlags.multiStage and msTypes and SkillType.HasReservation and msTypes[SkillType.HasReservation]
+        and (not msSrc.skillStageCount or msSrc.skillStageCount <= 0)
+        and (tonumber(baseOut.LifeReservedPercent) or 0) >= 100 then
+        local skResPct = tonumber(mainSk.skillData and mainSk.skillData.LifeReservedPercent) or 0
+        local stagesUsed = (tonumber(mainSk.activeStageCount) or 0) + 1
+        if skResPct > 0 and stagesUsed > 1 then
+            local perStagePct = skResPct / stagesUsed
+            local maxLegalStages = math.max(1, math.floor(99.9 / perStagePct))
+            if maxLegalStages < stagesUsed then
+                msSrc.skillStageCount = maxLegalStages
+                baseDps, baseEhp, baseMh, baseOut, mainSk = evalOutput(nil)
+            end
+        end
+    end
     local logBaseDps = math.log(baseDps)
     local logBaseEhp = math.log(baseEhp)
     local logBaseMh = math.log(baseMh)

@@ -741,6 +741,7 @@ public sealed class SlotOptimizerEngine
                 isCi: seedIsCi,
                 scalingAxis: activeSeed?.ScalingAxis ?? "");
             domainForSkill = features.BuildSkillDomain(profile, gearTier: spec.GearTier, context: baseCtx);
+            AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(domainForSkill, profile, AlgebraicCategory);
             candidateUniques = (settings.HasImportedCharacter && settings.ImportedKeepGearOnly)
                 ? new List<UniqueItemInfo>() // "Keep My Gear" mode: optimize skills + links only on their current character!
                 : GatherCandidateUniquesForSkill(skill, domainForSkill, weaponCat, useTwoHand, uniquesBySlot, maxBudget, topPerSlot: 24)
@@ -900,6 +901,7 @@ public sealed class SlotOptimizerEngine
                     continue;
 
                 var bDomain = features.BuildSkillDomain(profile, basin.StatProfile, basin.Conditions, gearTier: spec.GearTier);
+                AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(bDomain, profile, AlgebraicCategory);
                 var bSeedDict = new Dictionary<string, UniqueItemInfo>(StringComparer.OrdinalIgnoreCase);
                 if (basin.SeedConsumerUniques.Count > 0)
                 {
@@ -986,6 +988,7 @@ public sealed class SlotOptimizerEngine
                 if (!altActiveWep.Equals(weaponCat, StringComparison.OrdinalIgnoreCase))
                 {
                     var altDomain = features.BuildSkillDomain(profile, gearTier: spec.GearTier, context: altCtx);
+                    AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(altDomain, profile, AlgebraicCategory);
                     var altLinks = MatrixBuildScreener.FindBestRegimeSupportLinks(
                         profile, altDomain, supportLookup, stage1Baseline,
                         settings.MaxSupports, maxBudget * 0.45, allowAwakened);
@@ -1201,6 +1204,8 @@ public sealed class SlotOptimizerEngine
         if (!fastScreenOnly && winner is not null && winEval is not null && candidateUniques.Count > 0 && !(settings.HasImportedCharacter && settings.ImportedKeepGearOnly))
         {
             int emDepth = 0;
+            SensitivityJacobian? emLiveJacobian = null;
+            var emCandidatePool = candidateUniques;
             while (!ct.IsCancellationRequested)
             {
                 bool isCiMeasured = winEval.Life <= 10.0 && winEval.EnergyShield >= 1500.0;
@@ -1232,10 +1237,59 @@ public sealed class SlotOptimizerEngine
                     statsOverride: emStatProfile, extraConditions: emExtraConds);
 
                 var emDomain = features.BuildSkillDomain(profile, gearTier: spec.GearTier, context: emCtx);
+
+                // Strictly bounded 1-step differentiable tangent refresh (emDepth == 0 only, never loops!):
+                // When the Round-1 winning build has intrinsic resource scaling OR equips a unique introducing
+                // a PerStat/Multiplier/Override state-coupling transform, probe PoB's local Jacobian J(x_1) once
+                // and pull it back onto candidate uniques so phase-shift synergies (e.g., resource -> DPS) emerge
+                // automatically with zero hardcoded item/skill logic.
+                if (emDepth == 0 && AlgebraicCategory is not null && winner.EquippedUniquesBySlot.Count > 0
+                    && (profile.HasIntrinsicResourceScaling
+                        || AlgebraicSolverAdapter.HasStateCouplingTransform(winner.EquippedUniquesBySlot.Values.Select(u => u.Name), AlgebraicCategory)))
+                {
+                    try
+                    {
+                        var sensReq = new PoBEvalRequest
+                        {
+                            SkillGemName = skill.Name,
+                            GrantedByUniqueName = skill.GrantedByUniqueName,
+                            GrantedSkillId = skill.GrantedSkillId,
+                            GrantedSkillLevel = skill.GrantedSkillLevel,
+                            SupportGemNames = winner.SupportNames,
+                            MainSkillSlot = winner.MainSkillSlot,
+                            EquippedUniqueRawBySlot = winner.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
+                            WeaponBaseCategory = emWepClass,
+                            UseTwoHandBaseline = emUse2H,
+                            OffhandMode = emOffhand,
+                            SolvedTree = solvedTreeSpec,
+                            Baseline = targetBaseline
+                        };
+                        emLiveJacobian = await _pob.CalcSensitivityAsync(sensReq, useCurrentBuild: false, ct);
+                    }
+                    catch
+                    {
+                        emLiveJacobian = null;
+                    }
+                }
+
+                AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(emDomain, profile, AlgebraicCategory, emLiveJacobian);
+
+                // If the live 1-step tangent revealed an item-induced resource->DPS coupling not present at baseline,
+                // widen the EM unique pool once using the pullback-enriched domain so resource-stacking uniques can compete.
+                if (emDepth == 0 && AlgebraicSolverAdapter.HasLiveResourceDpsCoupling(emLiveJacobian))
+                {
+                    var refreshed = GatherCandidateUniquesForSkill(skill, emDomain, emWepClass, emUse2H, uniquesBySlot, maxBudget, topPerSlot: 24)
+                        .Where(u => MatrixBuildScreener.HasAnyDomainOffense(emDomain, u.Name, profile));
+                    var mergedByName = new Dictionary<string, UniqueItemInfo>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var u in candidateUniques) mergedByName[u.Name] = u;
+                    foreach (var u in refreshed) mergedByName.TryAdd(u.Name, u);
+                    emCandidatePool = mergedByName.Values.ToList();
+                }
+
                 var emPosterior = localPosterior.Snapshot(overrideMinObservations: 1);
 
                 var emShells = MatrixBuildScreener.ScreenBestShellsForTier(
-                    profile, emDomain, supportLookup, candidateUniques,
+                    profile, emDomain, supportLookup, emCandidatePool,
                     stage1Baseline, settings, skill.ChaosPrice, uniqueGemBudget, divRate,
                     cachedNonAwakenedRegimes: null,
                     cachedAwakenedRegimes: null,

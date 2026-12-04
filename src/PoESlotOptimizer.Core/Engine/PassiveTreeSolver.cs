@@ -741,6 +741,43 @@ public sealed class PassiveTreeSolver
     private readonly ConcurrentDictionary<string, PreparedSkillTreeContext> _contextMemo = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, SolvedTreeResult> _solveMemo = new(StringComparer.Ordinal);
 
+    private static float ComputeResourceElasticityLogDps(TreeNodeExport n, SkillBaseProfile profile)
+    {
+        if (!profile.HasIntrinsicResourceScaling) return 0f;
+        const float minThreshold = 0.08f;
+        float dLog = 0f;
+
+        float eLife = profile.LifeDpsElasticity;
+        if (MathF.Abs(eLife) >= minThreshold)
+            dLog += eLife * ((n.IncLife / 2.20f) + ((n.FlatLife + n.Str * 0.5f) / 1900f));
+
+        float eEs = profile.EsDpsElasticity;
+        if (MathF.Abs(eEs) >= minThreshold)
+            dLog += eEs * ((n.IncEs + n.Int * 0.002f) / 2.20f);
+
+        float eArm = profile.ArmourDpsElasticity;
+        if (MathF.Abs(eArm) >= minThreshold)
+            dLog += eArm * (n.IncArmour / 2.00f);
+
+        float eEva = profile.EvasionDpsElasticity;
+        if (MathF.Abs(eEva) >= minThreshold)
+            dLog += eEva * (n.IncEvasion / 2.00f);
+
+        float eStr = profile.StrDpsElasticity;
+        if (MathF.Abs(eStr) >= minThreshold)
+            dLog += eStr * (n.Str / 260f);
+
+        float eDex = profile.DexDpsElasticity;
+        if (MathF.Abs(eDex) >= minThreshold)
+            dLog += eDex * (n.Dex / 260f);
+
+        float eInt = profile.IntDpsElasticity;
+        if (MathF.Abs(eInt) >= minThreshold)
+            dLog += eInt * (n.Int / 260f);
+
+        return Math.Clamp(dLog, -0.35f, 0.35f);
+    }
+
     public PreparedSkillTreeContext PrepareSkillContext(SkillBaseProfile profile, EvalContextState? context = null)
     {
         var effCtx = context ?? EvalContextState.FromSkillAndTopology(profile);
@@ -768,11 +805,17 @@ public sealed class PassiveTreeSolver
         {
             var n = _mainNodes[i];
             var bv = n.BaseVec;
-            if (n.Deltas.Count == 0 && bv.IsZeroOffense()) continue;
+            float resLogDps = ComputeResourceElasticityLogDps(n, profile);
+            if (n.Deltas.Count == 0 && bv.IsZeroOffense() && MathF.Abs(resLogDps) <= 1e-4f) continue;
             var v = ModFeatureTable.ResolveTaggedVecForSkill(
                 in bv, n.Deltas, modFlags, kwFlags,
                 skillTypeSet, gemTagSet, skillNameLower, skillBaseNameLower,
                 conds, in stats);
+            if (MathF.Abs(resLogDps) > 1e-4f)
+            {
+                v.LogMoreHitGeneric += resLogDps;
+                if (profile.IsDoT) v.LogMoreAilmentGeneric += resLogDps;
+            }
             nodeVec[i] = v;
             nodeHasOffense[i] = !v.IsZeroOffense();
         }
@@ -823,6 +866,12 @@ public sealed class PassiveTreeSolver
                     in anbv, an.Deltas, modFlags, kwFlags,
                     skillTypeSet, gemTagSet, skillNameLower, skillBaseNameLower,
                     ascConds, in ascStats);
+                float ascResLog = ComputeResourceElasticityLogDps(an, profile);
+                if (MathF.Abs(ascResLog) > 1e-4f)
+                {
+                    rv.LogMoreHitGeneric += ascResLog;
+                    if (profile.IsDoT) rv.LogMoreAilmentGeneric += ascResLog;
+                }
                 av.AddInPlace(in rv);
                 aLife += an.IncLife;
                 aEs += an.IncEs;
@@ -897,8 +946,11 @@ public sealed class PassiveTreeSolver
 
         // Score pre-projected 8-point Ascendancy paths under current directive & 3-channel Survivability objective
         var scoredAsc = new List<(AscendancyPath Path, ModFeatureVec Vec, double Score)>(ctx.AscBaseScores.Length);
-        bool wantCiBasin = dir.ForceDefenseProfile.Equals("CI_ES", StringComparison.OrdinalIgnoreCase)
-            || dir.ScalingAxis.Equals("EsToDmg", StringComparison.OrdinalIgnoreCase);
+        bool forbidCiForLifeSkill = profile.LifeDpsElasticity >= 0.25f
+            && !dir.ForceDefenseProfile.Equals("CI_ES", StringComparison.OrdinalIgnoreCase);
+        bool wantCiBasin = !forbidCiForLifeSkill
+            && (dir.ForceDefenseProfile.Equals("CI_ES", StringComparison.OrdinalIgnoreCase)
+                || dir.ScalingAxis.Equals("EsToDmg", StringComparison.OrdinalIgnoreCase));
         bool wantLowLifeBasin = dir.ForceDefenseProfile.Equals("LowLife_ES", StringComparison.OrdinalIgnoreCase);
         bool wantWardBasin = dir.ForceDefenseProfile.Equals("Ward", StringComparison.OrdinalIgnoreCase);
         bool wantMaxBlockBasin = dir.ForceDefenseProfile.Equals("MaxBlock", StringComparison.OrdinalIgnoreCase)
@@ -972,7 +1024,7 @@ public sealed class PassiveTreeSolver
             || !string.IsNullOrWhiteSpace(dir.ScalingAxis)
             || !string.IsNullOrWhiteSpace(dir.TimelessConqueror)
             || dir.AnchorKeystones is { Count: > 0 };
-        int maxAscToSolve = isConstrainedDirective ? 2 : 4;
+        int maxAscToSolve = isConstrainedDirective ? 2 : (profile.HasIntrinsicResourceScaling ? 6 : 4);
 
         var topCandidates = new List<(AscendancyPath Path, ModFeatureVec Vec)>(maxAscToSolve);
         var usedAscendancies = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -995,9 +1047,10 @@ public sealed class PassiveTreeSolver
         foreach (var (ascPath, ascVec) in topCandidates)
         {
             bool testLifeBasin = !wantCiBasin && !wantMaxBlockBasin && !wantMaxResBasin;
-            bool testCiBasin = wantCiBasin
-                || (buildEhp && dir.GearTier >= 2 && string.IsNullOrWhiteSpace(dir.ForceDefenseProfile)
-                    && ascPath.AscendancyName is "Trickster" or "Occultist" or "Hierophant");
+            bool testCiBasin = !forbidCiForLifeSkill
+                && (wantCiBasin
+                    || (buildEhp && dir.GearTier >= 2 && string.IsNullOrWhiteSpace(dir.ForceDefenseProfile)
+                        && ascPath.AscendancyName is "Trickster" or "Occultist" or "Hierophant"));
             bool testMaxBlockBasin = wantMaxBlockBasin
                 || (buildEhp && !wantCiBasin && canBlockTopology && string.IsNullOrWhiteSpace(dir.ForceDefenseProfile)
                     && ascPath.AscendancyName is "Gladiator" or "Necromancer" or "Guardian" or "Champion" or "Juggernaut");

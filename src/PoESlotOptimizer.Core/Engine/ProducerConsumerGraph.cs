@@ -391,7 +391,10 @@ public sealed class ProducerConsumerGraph
             || name.Contains("Volatile Dead", StringComparison.OrdinalIgnoreCase)
             || name.Contains("Cremation", StringComparison.OrdinalIgnoreCase);
         bool noTrigger = HasSkillType("DisallowTriggerSupports") || HasSkillType("InbuiltTrigger") || HasSkillType("NoTrigger");
-        bool isTriggerableSpell = skill.IsSpell && !skill.IsMinion && !isChannel && !isBrand && !noTrigger
+        bool isTotemable = algEnt is not null ? HasSkillType("Totemable") : !skill.IsItemGranted;
+        // Item-granted skills are physically bound to their granting item's sockets and cannot be re-socketed
+        // into Body Armour for Cyclone CoC / Arcanist Brand delivery loops.
+        bool isTriggerableSpell = skill.IsSpell && !skill.IsMinion && !skill.IsItemGranted && !isChannel && !isBrand && !noTrigger
             && (algEnt is null || HasSkillType("Triggerable"));
 
         // 1. LingeringBlade consumers (detected via ModAtoms referencing Blade/Lingering or skill family)
@@ -427,7 +430,7 @@ public sealed class ProducerConsumerGraph
         }
 
         // 6. Stationary Channeling ProxyHost conversion (Spell Totem / Mine turns rooted channeler into mobile build!)
-        if (skill.IsSpell && isChannel && !skill.IsMinion)
+        if (skill.IsSpell && isChannel && !skill.IsMinion && !skill.IsItemGranted && isTotemable)
         {
             reqs.Add(new ConsumerRequirement(FactorToken.ProxyHost, DemandPerUse: 1.0, MaxStageCap: 3, Mandatory: false));
         }

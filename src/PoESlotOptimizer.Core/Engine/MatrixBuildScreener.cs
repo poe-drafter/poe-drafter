@@ -526,33 +526,52 @@ public static class MatrixBuildScreener
             && helmEq.ModLines.Any(m => m.Contains("Can't use Chest armour", StringComparison.OrdinalIgnoreCase));
 
         var candidateSlots = new List<(string Slot, int MaxSups)>();
-        if (!bodyDisabled)
+        if (!string.IsNullOrWhiteSpace(skill.GrantedByUniqueName))
         {
-            int bodySockets = 6;
-            if (equipped.TryGetValue("Body Armour", out var bodyEq)
-                && domain.UniqueMaxSockets.TryGetValue(bodyEq.Name, out var bms))
-                bodySockets = bms;
-            if (bodySockets >= 1)
-                candidateSlots.Add(("Body Armour", Math.Max(0, bodySockets - 1)));
+            // Item-granted skills (e.g. Blood Sacrament [Relic of the Pact], Death Aura [Death's Oath],
+            // Icestorm [The Whispering Ice]) are physically bound to their granting item's slot, and EVERY
+            // socket on that item is available for support gems (no socket spent on an active gem!).
+            // This also legally unlocks 0-socket Body Armours (e.g. Kaom's Heart) for non-Body item skills!
+            var grantEntry = equipped.FirstOrDefault(kv =>
+                kv.Value.Name.Equals(skill.GrantedByUniqueName, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(grantEntry.Key) && grantEntry.Value is not null)
+            {
+                int gSockets = domain.UniqueMaxSockets.TryGetValue(grantEntry.Value.Name, out var gms)
+                    ? gms
+                    : (grantEntry.Key == "Body Armour" || grantEntry.Value.IsTwoHanded ? 6 : (grantEntry.Key is "Helmet" or "Gloves" or "Boots" ? 4 : 3));
+                candidateSlots.Add((grantEntry.Key, Math.Clamp(gSockets, 0, 6)));
+            }
         }
-
-        if (equipped.TryGetValue("Weapon 1", out var w1))
+        else
         {
-            int wSockets = domain.UniqueMaxSockets.TryGetValue(w1.Name, out var ms) ? ms : (w1.IsTwoHanded ? 6 : 3);
-            bool hasLocal = domain.UniqueSlotLocalFeatures.TryGetValue(w1.Name, out var wLoc) && wLoc.ContainsKey("Weapon 1");
-            bool hasExtra = domain.UniqueExtraSupports.TryGetValue(w1.Name, out var wEs) && wEs.Any(e => !e.IsTrigger);
-            if (wSockets >= 1 && (wSockets >= 6 || hasLocal || hasExtra))
-                candidateSlots.Add(("Weapon 1", Math.Max(0, wSockets - 1)));
-        }
+            if (!bodyDisabled)
+            {
+                int bodySockets = 6;
+                if (equipped.TryGetValue("Body Armour", out var bodyEq)
+                    && domain.UniqueMaxSockets.TryGetValue(bodyEq.Name, out var bms))
+                    bodySockets = bms;
+                if (bodySockets >= 1)
+                    candidateSlots.Add(("Body Armour", Math.Max(0, bodySockets - 1)));
+            }
 
-        foreach (var armSlot in new[] { "Helmet", "Gloves", "Boots" })
-        {
-            if (!equipped.TryGetValue(armSlot, out var item)) continue;
-            int armSockets = domain.UniqueMaxSockets.TryGetValue(item.Name, out var ams) ? ams : 4;
-            bool hasLocal = domain.UniqueSlotLocalFeatures.TryGetValue(item.Name, out var aLoc) && aLoc.ContainsKey(armSlot);
-            bool hasExtra = domain.UniqueExtraSupports.TryGetValue(item.Name, out var aEs) && aEs.Any(e => !e.IsTrigger);
-            if (armSockets >= 1 && (hasLocal || hasExtra))
-                candidateSlots.Add((armSlot, Math.Max(0, armSockets - 1)));
+            if (equipped.TryGetValue("Weapon 1", out var w1))
+            {
+                int wSockets = domain.UniqueMaxSockets.TryGetValue(w1.Name, out var ms) ? ms : (w1.IsTwoHanded ? 6 : 3);
+                bool hasLocal = domain.UniqueSlotLocalFeatures.TryGetValue(w1.Name, out var wLoc) && wLoc.ContainsKey("Weapon 1");
+                bool hasExtra = domain.UniqueExtraSupports.TryGetValue(w1.Name, out var wEs) && wEs.Any(e => !e.IsTrigger);
+                if (wSockets >= 1 && (wSockets >= 6 || hasLocal || hasExtra))
+                    candidateSlots.Add(("Weapon 1", Math.Max(0, wSockets - 1)));
+            }
+
+            foreach (var armSlot in new[] { "Helmet", "Gloves", "Boots" })
+            {
+                if (!equipped.TryGetValue(armSlot, out var item)) continue;
+                int armSockets = domain.UniqueMaxSockets.TryGetValue(item.Name, out var ams) ? ams : 4;
+                bool hasLocal = domain.UniqueSlotLocalFeatures.TryGetValue(item.Name, out var aLoc) && aLoc.ContainsKey(armSlot);
+                bool hasExtra = domain.UniqueExtraSupports.TryGetValue(item.Name, out var aEs) && aEs.Any(e => !e.IsTrigger);
+                if (armSockets >= 1 && (hasLocal || hasExtra))
+                    candidateSlots.Add((armSlot, Math.Max(0, armSockets - 1)));
+            }
         }
 
         if (candidateSlots.Count == 0)
