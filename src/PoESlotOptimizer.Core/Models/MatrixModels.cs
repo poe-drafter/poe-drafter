@@ -455,6 +455,14 @@ public sealed class SkillBaseProfile
     public bool IsDoT { get; set; }
     public bool IsMinion { get; set; }
     public bool IsRetaliation { get; set; }
+    public bool IsTriggered { get; set; }
+    public bool IsTotem { get; set; }
+    public bool IsBrand { get; set; }
+    public bool IsTrap { get; set; }
+    public bool IsMine { get; set; }
+    public float BaseDuration { get; set; }
+    public float BaseCooldown { get; set; }
+    public float ActionCostPerSec { get; set; } = 1.0f;
     public string GrantedByUniqueName { get; set; } = "";
     public string GrantedSkillId { get; set; } = "";
     public int GrantedSkillLevel { get; set; }

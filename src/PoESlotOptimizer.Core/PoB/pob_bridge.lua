@@ -1094,6 +1094,8 @@ local function handleCatalog()
                                                 if st[SkillType.Triggerable] then table.insert(tagList, "Triggerable") end
                                                 if st[SkillType.Totemable] then table.insert(tagList, "Totemable") end
                                                 if st[SkillType.HasReservation] then table.insert(tagList, "HasReservation") end
+                                                if st[SkillType.InbuiltTrigger] then table.insert(tagList, "InbuiltTrigger") end
+                                                if st[SkillType.Triggered] then table.insert(tagList, "Triggered") end
                                                 if st[SkillType.DisallowTriggerSupports] or st[SkillType.InbuiltTrigger] then table.insert(tagList, "NoTrigger") end
 
                                                 table.insert(activeSkills, {
@@ -2293,26 +2295,55 @@ local function setupSkillGroups(skillGemName, supportGemNames, gemLevel, gemQual
             local ge = data.skills and data.skills[itemGrantedSid]
             local slObj = build.itemsTab and build.itemsTab.slots[targetSlot]
             local srcItem = slObj and build.itemsTab.items[slObj.selItemId]
+            local gsMatch = nil
+            if srcItem and srcItem.grantedSkills then
+                for _, gs in ipairs(srcItem.grantedSkills) do
+                    if gs.skillId == itemGrantedSid then gsMatch = gs; break end
+                end
+            end
+            local effLvl = (itemGrantedLvl and itemGrantedLvl > 0) and itemGrantedLvl or (gsMatch and gsMatch.level) or 20
+            local effCnt = (skillCount and skillCount > 1) and skillCount or 1
+            -- Honest geometric Rain+Area multi-projectile overlap (e.g. Starfall 22 falling stars -> ~5 overlapping boss hits):
+            -- Driven purely by PoB's SkillType.Rain + SkillType.Area + base_number_of_projectiles (ZERO hardcoding!).
+            if effCnt == 1 and ge and ge.skillTypes and ge.skillTypes[SkillType.Rain] and ge.skillTypes[SkillType.Area] and ge.stats and ge.levels then
+                local lvlTbl = ge.levels[effLvl] or ge.levels[20]
+                if lvlTbl then
+                    for si, sName in ipairs(ge.stats) do
+                        if sName == "base_number_of_projectiles" then
+                            local nProj = tonumber(lvlTbl[si]) or 0
+                            if nProj >= 8 then
+                                effCnt = math.max(1, math.min(8, math.floor(nProj * 0.22 + 0.5)))
+                            end
+                            break
+                        end
+                    end
+                end
+            end
             local grantedInst = {
                 skillId = itemGrantedSid,
                 nameSpec = (ge and ge.name) or activeName,
-                level = (itemGrantedLvl and itemGrantedLvl > 0) and itemGrantedLvl or 20,
+                level = effLvl,
                 quality = 0,
                 enabled = true,
                 fromItem = true,
+                triggered = gsMatch and gsMatch.triggered or nil,
+                triggerChance = gsMatch and gsMatch.triggerChance or nil,
+                noSupports = gsMatch and gsMatch.noSupports or nil,
                 enableGlobal1 = true,
                 enableGlobal2 = true,
-                count = (skillCount and skillCount > 1) and skillCount or 1,
+                count = effCnt,
             }
             if stageCount and stageCount > 0 then
                 grantedInst.skillStageCount = stageCount
             end
             local gGrp = {
                 enabled = true,
-                includeInFullDPS = includeFull == true,
+                includeInFullDPS = (includeFull == true) or (effCnt > 1),
+                groupCount = (effCnt > 1) and effCnt or nil,
                 slot = targetSlot,
-                source = srcItem and srcItem.modSource or ("Item:" .. targetSlot),
+                source = (gsMatch and gsMatch.source) or (srcItem and srcItem.modSource) or ("Item:" .. targetSlot),
                 sourceItem = srcItem,
+                noSupports = gsMatch and gsMatch.noSupports or nil,
                 mainActiveSkill = 1,
                 mainActiveSkillCalcs = 1,
                 gemList = { grantedInst },
@@ -2321,7 +2352,7 @@ local function setupSkillGroups(skillGemName, supportGemNames, gemLevel, gemQual
             }
             table.insert(skillsTab.socketGroupList, gGrp)
             skillsTab:ProcessSocketGroup(gGrp)
-            return gGrp, nil, false, #skillsTab.socketGroupList
+            return gGrp, nil, (effCnt > 1), #skillsTab.socketGroupList
         end
 
         local mainGem = makeGemInstance(activeName, gemLevel, gemQuality, true)
@@ -2495,6 +2526,189 @@ local function setupSkillGroups(skillGemName, supportGemNames, gemLevel, gemQual
                     table.insert(skillsTab.socketGroupList, auraGrp)
                     skillsTab:ProcessSocketGroup(auraGrp)
                     markSlotUsed(sl, #chunk)
+                end
+            end
+        end
+    end
+
+    -- Baseline trigger clock for InbuiltTrigger item-granted main skills (e.g. Starfall [Starcaller], Molten Burst [Ngamahu's Flame]):
+    -- During Stage-2a/2b (before Stage-2c optimizes the full 6L Melee Crit driver in Body Armour), PoB's CalcTriggers.lua
+    -- needs an active Melee/Attack trigger source to evaluate Starfall's real DPS and rank its 6 support gems accurately!
+    if not IMPORTED_MODE and effGrantedSid and effGrantedSid ~= "" then
+        local mainGe = data.skills and data.skills[effGrantedSid]
+        local mainSt = mainGe and mainGe.skillTypes
+        if mainSt and (mainSt[SkillType.InbuiltTrigger] or mainSt[SkillType.Triggered]) then
+            local hasDriverSec = false
+            for _, grp in ipairs(skillsTab.socketGroupList) do
+                local g1 = grp and grp.gemList and grp.gemList[1]
+                local ge1 = g1 and g1.gemData and g1.gemData.grantedEffect
+                local sgt = ge1 and ge1.skillTypes
+                if sgt and (sgt[SkillType.Attack] or sgt[SkillType.Melee]) and not ge1.support then
+                    hasDriverSec = true
+                    break
+                end
+            end
+            if not hasDriverSec and (slotSocketsUsed["Body Armour"] or 0) == 0 then
+                local drvGem = makeGemInstance("Cyclone", gemLevel or 20, gemQuality or 20, true)
+                if drvGem then
+                    local drvList = { drvGem }
+                    for _, sName in ipairs({ "Faster Attacks Support", "Increased Critical Strikes Support" }) do
+                        local sg = makeGemInstance(sName, gemLevel or 20, gemQuality or 20, false)
+                        if sg then table.insert(drvList, sg) end
+                    end
+                    local drvGrp = {
+                        label = "Trigger Clock (Stage 2b)",
+                        enabled = true,
+                        includeInFullDPS = false,
+                        mainActiveSkill = 1,
+                        mainActiveSkillCalcs = 1,
+                        slot = "Body Armour",
+                        gemList = drvList,
+                        displaySkillList = {},
+                        displaySkillListCalcs = {},
+                    }
+                    table.insert(skillsTab.socketGroupList, drvGrp)
+                    skillsTab:ProcessSocketGroup(drvGrp)
+                    markSlotUsed("Body Armour", #drvList)
+                end
+            end
+        end
+    end
+
+    -- Auto-attach item-granted & passive-node-granted damaging/triggered skills (ZERO hardcoding!):
+    -- When any build equips a trigger/skill-granting unique (e.g. Starcaller -> Starfall, Ngamahu's Flame -> Molten Burst)
+    -- or allocates a skill-granting Ascendancy/Passive node (e.g. Reliquarian: Starcaller), PoB natively triggers & sums it in FullDPS!
+    if not IMPORTED_MODE then
+        local existingGrantedSids = {}
+        if effGrantedSid and effGrantedSid ~= "" then
+            existingGrantedSids[effGrantedSid] = true
+        end
+        local function maybeAttachGrantedSkill(sid, gLvl, srcTag, srcItem, srcNode, targetSlot, gsMeta)
+            if not sid or sid == "" or existingGrantedSids[sid] then return end
+            local ge = data.skills and data.skills[sid]
+            if not ge or ge.support or not ge.name then return end
+            local st = ge.skillTypes or {}
+            local isAtk = st[SkillType.Attack] == true
+            local isSp = st[SkillType.Spell] == true or st[SkillType.AuraAffectsEnemies] == true
+            local isDmg = st[SkillType.Damage] == true or isAtk or st[SkillType.DamageOverTime] == true or st[SkillType.CausesBurning] == true
+            local isTrig = st[SkillType.InbuiltTrigger] == true or st[SkillType.Triggered] == true or (gsMeta and gsMeta.triggered == true)
+            local isSkip = st[SkillType.Guard] or st[SkillType.Curse] or st[SkillType.AppliesCurse] or st[SkillType.Warcry] or (st[SkillType.Travel] and not isDmg) or (st[SkillType.Aura] and not isDmg)
+            if isDmg and isTrig and (isAtk or isSp) and not isSkip then
+                existingGrantedSids[sid] = true
+                local noSups = (gsMeta and gsMeta.noSupports == true) or (srcNode ~= nil)
+                local effLvl = (gLvl and gLvl > 0) and gLvl or 20
+                local effCnt = 1
+                if st[SkillType.Rain] and st[SkillType.Area] and ge.stats and ge.levels then
+                    local lvlTbl = ge.levels[effLvl] or ge.levels[20]
+                    if lvlTbl then
+                        for si, sName in ipairs(ge.stats) do
+                            if sName == "base_number_of_projectiles" then
+                                local nProj = tonumber(lvlTbl[si]) or 0
+                                if nProj >= 8 then
+                                    effCnt = math.max(1, math.min(8, math.floor(nProj * 0.22 + 0.5)))
+                                end
+                                break
+                            end
+                        end
+                    end
+                end
+                local gInst = {
+                    skillId = sid,
+                    nameSpec = ge.name,
+                    level = effLvl,
+                    quality = 0,
+                    enabled = true,
+                    fromItem = srcItem ~= nil,
+                    triggered = gsMeta and gsMeta.triggered or nil,
+                    triggerChance = gsMeta and gsMeta.triggerChance or nil,
+                    noSupports = noSups or nil,
+                    enableGlobal1 = true,
+                    enableGlobal2 = true,
+                    count = effCnt,
+                }
+                local gGrp = {
+                    enabled = true,
+                    includeInFullDPS = true,
+                    groupCount = (effCnt > 1) and effCnt or nil,
+                    slot = targetSlot,
+                    source = srcTag,
+                    sourceItem = srcItem,
+                    sourceNode = srcNode,
+                    noSupports = noSups or nil,
+                    mainActiveSkill = 1,
+                    mainActiveSkillCalcs = 1,
+                    gemList = { gInst },
+                    displaySkillList = {},
+                    displaySkillListCalcs = {},
+                }
+                table.insert(skillsTab.socketGroupList, gGrp)
+                skillsTab:ProcessSocketGroup(gGrp)
+                -- If the granting item's slot has unused sockets (e.g. Starcaller 6S in Weapon 1 while Cyclone is in Body Armour),
+                -- auto-socket compatible high-value support gems into that slot using PoB's real displaySkillList[1]!
+                local realActive = gGrp.displaySkillList and gGrp.displaySkillList[1]
+                if realActive and srcItem ~= nil and not noSups and targetSlot and (slotSocketsUsed[targetSlot] or 0) == 0 then
+                    local cap = getEquippedSlotSocketCap(targetSlot)
+                    if cap >= 2 then
+                        local autoSups = {}
+                        local candidatePool = isAtk
+                            and { "Elemental Damage with Attacks Support", "Increased Critical Damage Support", "Increased Critical Strikes Support", "Concentrated Effect Support", "Inspiration Support", "Trinity Support", "Volatility Support", "Energy Leech Support", "Elemental Focus Support" }
+                            or  { "Increased Critical Damage Support", "Increased Critical Strikes Support", "Concentrated Effect Support", "Inspiration Support", "Elemental Focus Support", "Controlled Destruction Support", "Empower Support", "Added Cold Damage Support", "Added Lightning Damage Support" }
+                        for _, sName in ipairs(candidatePool) do
+                            if #autoSups >= cap then break end
+                            local sg = makeGemInstance(sName, gemLevel or 20, gemQuality or 20, false)
+                            if sg and sg.gemData and sg.gemData.grantedEffect then
+                                local okSup, canSup = pcall(calcLib.canGrantedEffectSupportActiveSkill, sg.gemData.grantedEffect, realActive)
+                                if okSup and canSup then
+                                    table.insert(autoSups, sg)
+                                end
+                            end
+                        end
+                        if #autoSups > 0 then
+                            local supGrp = {
+                                enabled = true,
+                                includeInFullDPS = false,
+                                slot = targetSlot,
+                                label = "Auto Supports (" .. tostring(ge.name) .. ")",
+                                mainActiveSkill = 1,
+                                mainActiveSkillCalcs = 1,
+                                gemList = autoSups,
+                                displaySkillList = {},
+                                displaySkillListCalcs = {},
+                            }
+                            table.insert(skillsTab.socketGroupList, supGrp)
+                            skillsTab:ProcessSocketGroup(supGrp)
+                            markSlotUsed(targetSlot, #autoSups)
+                        end
+                    end
+                end
+                needsFullDps = true
+            end
+        end
+
+        if build.itemsTab and build.itemsTab.slots then
+            for _, slName in ipairs({ "Weapon 1", "Weapon 2", "Body Armour", "Helmet", "Gloves", "Boots", "Amulet", "Ring 1", "Ring 2", "Belt" }) do
+                local slObj = build.itemsTab.slots[slName]
+                local it = slObj and build.itemsTab.items[slObj.selItemId]
+                if it and it.grantedSkills and #it.grantedSkills > 0 then
+                    for _, gs in ipairs(it.grantedSkills) do
+                        maybeAttachGrantedSkill(gs.skillId, gs.level, gs.source or it.modSource or ("Item:" .. slName), it, nil, slName, gs)
+                    end
+                end
+            end
+        end
+
+        if build.spec and build.spec.allocNodes then
+            for nid, nd in pairs(build.spec.allocNodes) do
+                if nd and nd.grantedSkills and #nd.grantedSkills > 0 then
+                    for _, gs in ipairs(nd.grantedSkills) do
+                        maybeAttachGrantedSkill(gs.skillId, gs.level, gs.source or ("Tree:" .. tostring(nid)), nil, nd, nil, gs)
+                    end
+                elseif nd and nd.modList then
+                    for _, m in ipairs(nd.modList) do
+                        if type(m) == "table" and m.name == "ExtraSkill" and type(m.value) == "table" and m.value.skillId then
+                            maybeAttachGrantedSkill(m.value.skillId, m.value.level, "Tree:" .. tostring(nid), nil, nd, nil, m.value)
+                        end
+                    end
                 end
             end
         end
@@ -2764,9 +2978,9 @@ end
 -- Fast single-pass PoB calculation via calcs.initEnv("CALCULATOR") + calcs.perform(env).
 -- When multi-link FullDPS, Mirage Archer, or Shockwave/Void Shockwave is present, runs PoB's native
 -- calcs.calcFullDPS reusing the already-built cachedPlayerDB/EnemyDB/MinionDB in the same Lua call!
-fastCalcOutput = function(override, computeFullDps)
+fastCalcOutput = function(override, computeFullDps, specEnv)
     local calcs = build.calcsTab.calcs
-    local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override)
+    local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override, specEnv)
     env.triggerSourceCache = { }
     calcs.perform(env)
     local out = env.player.output or {}
@@ -2791,7 +3005,7 @@ fastCalcOutput = function(override, computeFullDps)
             local maxLegalStages = math.max(1, math.floor((99.9 - otherResPct) / perStagePct))
             if maxLegalStages < stagesUsed then
                 msSrc.skillStageCount = maxLegalStages
-                env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override)
+                env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcs.initEnv(build, "CALCULATOR", override, specEnv)
                 env.triggerSourceCache = { }
                 calcs.perform(env)
                 out = env.player.output or {}
@@ -2842,7 +3056,7 @@ fastCalcOutput = function(override, computeFullDps)
             out.SkillDPS = fullDPS.skills
         end
     end
-    return out, env
+    return out, env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB
 end
 
 local function extractMetrics(out, env)
@@ -2855,16 +3069,30 @@ local function extractMetrics(out, env)
     local effectiveCombined = fullDps > singleDps and fullDps or singleDps
 
     local breakdown = {}
-    if type(out.SkillDPS) == "table" then
+    if type(out.SkillDPS) == "table" and #out.SkillDPS > 0 then
         for _, sk in ipairs(out.SkillDPS) do
             if type(sk) == "table" and sk.name and (tonumber(sk.dps) or 0) > 0 then
+                local cnt = math.max(1, math.floor(tonumber(sk.count) or 1))
+                local totalSkDps = (tonumber(sk.dps) or 0) * cnt
                 table.insert(breakdown, {
                     Name = tostring(sk.name),
-                    Dps = tonumber(sk.dps) or 0,
+                    Dps = totalSkDps,
+                    Count = cnt,
                     Trigger = sk.trigger and tostring(sk.trigger) or ""
                 })
             end
         end
+    end
+    if #breakdown == 0 and effectiveCombined > 0 then
+        local ms = env and env.player and env.player.mainSkill
+        local msName = (ms and ms.activeEffect and ms.activeEffect.grantedEffect and ms.activeEffect.grantedEffect.name) or "Main Skill"
+        local msCnt = math.max(1, math.floor(tonumber(ms and ms.activeEffect and ms.activeEffect.srcInstance and ms.activeEffect.srcInstance.count) or 1))
+        table.insert(breakdown, {
+            Name = tostring(msName),
+            Dps = effectiveCombined,
+            Count = msCnt,
+            Trigger = ""
+        })
     end
 
     local physMaxHit = tonumber(out.PhysicalMaximumHitTaken) or 0
@@ -4447,14 +4675,49 @@ local function handleBatchEval(req)
 
     local order = {}
     local sortKeys = {}
+    local function buildEquipSig(c)
+        local parts = {
+            tostring(c.WeaponBaseCategory or ""),
+            c.UseTwoHandBaseline and "2H" or "1H",
+            tostring(c.OffhandMode or ""),
+            tostring(c.GrantedByUniqueName or "")
+        }
+        if type(c.EquippedUniqueRawBySlot) == "table" then
+            local sls = {}
+            for k, _ in pairs(c.EquippedUniqueRawBySlot) do table.insert(sls, k) end
+            table.sort(sls)
+            for _, k in ipairs(sls) do
+                local raw = tostring(c.EquippedUniqueRawBySlot[k] or "")
+                table.insert(parts, k .. ":" .. tostring(#raw) .. ":" .. raw:sub(1, 48))
+            end
+        end
+        return table.concat(parts, ";")
+    end
+
+    local function hasAuraAlteringSecondary(c)
+        if type(c.SecondaryGroups) ~= "table" or #c.SecondaryGroups == 0 then return false end
+        for _, sg in ipairs(c.SecondaryGroups) do
+            if type(sg.SupportGemNames) == "table" then
+                for _, sn in ipairs(sg.SupportGemNames) do
+                    local low = tostring(sn):lower()
+                    if low:find("blasphemy", 1, true) or low:find("generosity", 1, true) or low:find("arrogance", 1, true) then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
     for i = 1, n do
         local c = cases[i]
         local th = (c.SolvedTree and tostring(c.SolvedTree.TreeHash or "")) or ""
         local b = c.Baseline
         local gt = (b and tonumber(b.GearTier)) or 1
         local gl = (b and tonumber(b.GemLevel)) or 20
+        local cl = (b and tonumber(b.CharacterLevel)) or 90
         order[i] = i
-        sortKeys[i] = th .. "|" .. tostring(gt) .. "|" .. tostring(gl)
+        sortKeys[i] = th .. "|" .. tostring(gt) .. "|" .. tostring(gl) .. "|" .. tostring(cl) .. "|" .. buildEquipSig(c)
     end
     if n > 2 then
         table.sort(order, function(a, b)
@@ -4464,45 +4727,86 @@ local function handleBatchEval(req)
         end)
     end
 
+    local prevStateKey = nil
+    local prevSpecEnv = nil
+    local prevWasClean = false
+    for i = 1, n do results[i] = { Success = false, Error = "Unprocessed" } end
+
     for _, origIdx in ipairs(order) do
         local c = cases[origIdx]
-        local hasTree = applySolvedTree(c.SolvedTree, false)
-        applyBaselineConfig(c.Baseline, hasTree, c.SolvedTree, c.EquippedUniqueRawBySlot)
-        local equipMap = c.EquippedUniqueRawBySlot or {}
+        local stateKey = sortKeys[origIdx]
+        local curClean = not IMPORTED_MODE and not hasAuraAlteringSecondary(c)
         local useMainSlot = c.MainSkillSlot
         if c.GrantedByUniqueName and c.GrantedByUniqueName ~= "" then
             local uInfo = getUniqueCatalogInfo(c.GrantedByUniqueName)
-            if uInfo then
-                if not equipMap[uInfo.slot] or equipMap[uInfo.slot] == "" then
-                    local copyMap = {}
-                    for k, v in pairs(equipMap) do copyMap[k] = v end
-                    copyMap[uInfo.slot] = uInfo.raw
-                    equipMap = copyMap
-                end
-                useMainSlot = uInfo.slot
-            end
+            if uInfo then useMainSlot = uInfo.slot end
         end
-        local gearTier = (c.Baseline and c.Baseline.GearTier) or 1
-        clearAndEquipItems(equipMap, c.WeaponBaseCategory, c.UseTwoHandBaseline, gearTier, c.SolvedTree, false, c.OffhandMode)
+        local reuseEnv = (prevSpecEnv ~= nil and prevWasClean and curClean and stateKey == prevStateKey)
 
-        local gemLvl = (c.Baseline and c.Baseline.GemLevel) or 20
-        local gemQual = (c.Baseline and c.Baseline.GemQuality) or 20
-        local auraNames = c.SolvedTree and c.SolvedTree.AuraGemNames or nil
-        local auraEnlLvl = c.SolvedTree and c.SolvedTree.AuraEnlightenLevel or 0
-        local ok, err, needsFull = setupSkillGroups(
-            c.SkillGemName, c.SupportGemNames, gemLvl, gemQual,
-            useMainSlot, c.SecondaryGroups, auraNames,
-            c.MainSkillStageCount, c.MainSkillCount, c.MainActiveSkillIndex, auraEnlLvl, gearTier,
-            c.GrantedSkillId, c.GrantedSkillLevel)
-        if not ok then
-            results[origIdx] = { Success = false, Error = err }
-        else
-            local fullFlag = needsFull or c.UseFullDps == true
-            local out, env = fastCalcOutput(nil, fullFlag)
-            out, env = autoTuneFlatAurasAndCwdt(out, env, fullFlag)
-            local m = extractMetrics(out, env)
-            m.Success = true
-            results[origIdx] = m
+        local okCase, errCase = pcall(function()
+            if not reuseEnv then
+                local hasTree = applySolvedTree(c.SolvedTree, false)
+                applyBaselineConfig(c.Baseline, hasTree, c.SolvedTree, c.EquippedUniqueRawBySlot)
+                local equipMap = c.EquippedUniqueRawBySlot or {}
+                if c.GrantedByUniqueName and c.GrantedByUniqueName ~= "" then
+                    local uInfo = getUniqueCatalogInfo(c.GrantedByUniqueName)
+                    if uInfo then
+                        if not equipMap[uInfo.slot] or equipMap[uInfo.slot] == "" then
+                            local copyMap = {}
+                            for k, v in pairs(equipMap) do copyMap[k] = v end
+                            copyMap[uInfo.slot] = uInfo.raw
+                            equipMap = copyMap
+                        end
+                        useMainSlot = uInfo.slot
+                    end
+                end
+                local gearTier = (c.Baseline and c.Baseline.GearTier) or 1
+                clearAndEquipItems(equipMap, c.WeaponBaseCategory, c.UseTwoHandBaseline, gearTier, c.SolvedTree, false, c.OffhandMode)
+            end
+
+            local gearTier = (c.Baseline and c.Baseline.GearTier) or 1
+            local gemLvl = (c.Baseline and c.Baseline.GemLevel) or 20
+            local gemQual = (c.Baseline and c.Baseline.GemQuality) or 20
+            local auraNames = c.SolvedTree and c.SolvedTree.AuraGemNames or nil
+            local auraEnlLvl = c.SolvedTree and c.SolvedTree.AuraEnlightenLevel or 0
+            local ok, err, needsFull = setupSkillGroups(
+                c.SkillGemName, c.SupportGemNames, gemLvl, gemQual,
+                useMainSlot, c.SecondaryGroups, auraNames,
+                c.MainSkillStageCount, c.MainSkillCount, c.MainActiveSkillIndex, auraEnlLvl, gearTier,
+                c.GrantedSkillId, c.GrantedSkillLevel)
+            if not ok then
+                results[origIdx] = { Success = false, Error = err }
+                prevStateKey = nil
+                prevSpecEnv = nil
+                prevWasClean = false
+            else
+                local fullFlag = needsFull or c.UseFullDps == true
+                local out, env, cP, cE, cM = fastCalcOutput(nil, fullFlag, reuseEnv and prevSpecEnv or nil)
+                if not reuseEnv then
+                    local outBefore = out
+                    out, env = autoTuneFlatAurasAndCwdt(out, env, fullFlag)
+                    -- Only cache specEnv when autoTune did not mutate baseline gear/auras (100% bit-exactness!)
+                    -- Per PoB Calcs.lua:93/411, keep env=nil when reusing cachedPlayerDB across distinct skill/FullDPS passes!
+                    if curClean and out == outBefore and cP and cE then
+                        prevStateKey = stateKey
+                        prevSpecEnv = { cachedPlayerDB = cP, cachedEnemyDB = cE, cachedMinionDB = cM }
+                        prevWasClean = true
+                    else
+                        prevStateKey = nil
+                        prevSpecEnv = nil
+                        prevWasClean = false
+                    end
+                end
+                local m = extractMetrics(out, env)
+                m.Success = true
+                results[origIdx] = m
+            end
+        end)
+        if not okCase then
+            results[origIdx] = { Success = false, Error = tostring(errCase) }
+            prevStateKey = nil
+            prevSpecEnv = nil
+            prevWasClean = false
         end
     end
     return { Success = true, Results = results }
@@ -4754,13 +5058,41 @@ local function handleExportTreeData()
                     local isAsc = (node.ascendancyName ~= nil and node.ascendancyName ~= "")
                     local bv, dl = compileModListTagged(node.modList, nil, isAsc, isAsc)
                     local ds = extractNodeDefStats(node.modList)
+                    local nodeType = (node.isMultipleChoiceOption == true) and "Notable" or (node.type or "Normal")
+                    local grantedTrig = ""
+                    if isAsc then
+                        if node.grantedSkills and #node.grantedSkills > 0 then
+                            for _, gs in ipairs(node.grantedSkills) do
+                                local ge = gs.skillId and data.skills and data.skills[gs.skillId]
+                                local st = ge and ge.skillTypes
+                                if st and (st[SkillType.InbuiltTrigger] or st[SkillType.Triggered] or gs.triggered) and (st[SkillType.Damage] or st[SkillType.Attack] or st[SkillType.DamageOverTime]) then
+                                    grantedTrig = tostring(gs.skillId)
+                                    break
+                                end
+                            end
+                        elseif node.modList then
+                            for _, m in ipairs(node.modList) do
+                                if type(m) == "table" and m.name == "ExtraSkill" and type(m.value) == "table" and m.value.skillId then
+                                    local ge = data.skills and data.skills[m.value.skillId]
+                                    local st = ge and ge.skillTypes
+                                    if st and (st[SkillType.InbuiltTrigger] or st[SkillType.Triggered]) and (st[SkillType.Damage] or st[SkillType.Attack] or st[SkillType.DamageOverTime]) then
+                                        grantedTrig = tostring(m.value.skillId)
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
                     local entry = {
                         Id = id,
                         Name = node.dn or "",
-                        Type = node.type or "Normal",
+                        Type = nodeType,
                         AscendancyName = node.ascendancyName or "",
                         GroupId = tonumber(node.g) or 0,
                         Neighbors = neighbors,
+                        IsMultipleChoice = node.isMultipleChoice == true,
+                        IsMultipleChoiceOption = node.isMultipleChoiceOption == true,
+                        GrantedTriggerSkillId = grantedTrig ~= "" and grantedTrig or nil,
                     }
                     if node.type == "Keystone" or node.type == "Socket" then
                         if type(node.x) == "number" and type(node.y) == "number" then
@@ -4897,10 +5229,24 @@ local function handleSkillBaseProfile(req)
         return { Success = false, Error = err }
     end
 
-    local out, env = fastCalcOutput(nil)
+    local out, env, cP, cE, cM = fastCalcOutput(nil)
+    local probeSpecEnv = (cP and cE) and { cachedPlayerDB = cP, cachedEnemyDB = cE, cachedMinionDB = cM } or nil
     local mainSkill = env and env.player and env.player.mainSkill
     if not mainSkill then
         return { Success = false, Error = "No mainSkill" }
+    end
+    -- For InbuiltTrigger item-granted skills (e.g. Starfall [Starcaller], Molten Burst [Ngamahu's Flame]) that need
+    -- a Melee/Attack trigger driver to fire in PoB's CalcTriggers.lua, attach a baseline Cyclone driver in Body Armour
+    -- during profiling so PoB computes exact hit channels, trigger rate, and elasticities!
+    if mainSkill.skillTypes and (mainSkill.skillTypes[SkillType.InbuiltTrigger] or mainSkill.skillTypes[SkillType.Triggered]) then
+        local initDps = math.max(tonumber(out.CombinedDPS) or 0, tonumber(out.TotalDPS) or 0)
+        if initDps < 500 and mainSl ~= "Body Armour" then
+            local secDrv = { { SkillGemName = "Cyclone", SupportGemNames = {}, Slot = "Body Armour", IncludeInFullDPS = false } }
+            setupSkillGroups(req.SkillGemName, {}, gemLvl, gemQual, mainSl, secDrv, nil, 0, 1, 1, 0, 1, req.GrantedSkillId, req.GrantedSkillLevel)
+            out, env, cP, cE, cM = fastCalcOutput(nil)
+            probeSpecEnv = (cP and cE) and { cachedPlayerDB = cP, cachedEnemyDB = cE, cachedMinionDB = cM } or nil
+            mainSkill = env and env.player and env.player.mainSkill or mainSkill
+        end
     end
 
     local w1 = build.itemsTab.slots["Weapon 1"] and build.itemsTab.items[build.itemsTab.slots["Weapon 1"].selItemId]
@@ -5046,7 +5392,7 @@ local function handleSkillBaseProfile(req)
                 }
                 for _, mp in ipairs(minionProbes) do
                     local key, mName, mType, delta = mp[1], mp[2], mp[3], mp[4]
-                    local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR")
+                    local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR", nil, probeSpecEnv)
                     if okP and envP and envP.player and envP.player.modDB and modLib and modLib.createMod then
                         envP.player.modDB:NewMod("MinionModifier", "LIST", { mod = modLib.createMod(mName, mType, delta, "SkillElasticityProbe") }, "SkillElasticityProbe")
                         local okRun = pcall(calcs.perform, envP)
@@ -5077,7 +5423,7 @@ local function handleSkillBaseProfile(req)
                 }
                 for _, pa in ipairs(probeAxes) do
                     local key, mName, mType, delta, baseStat = pa[1], pa[2], pa[3], pa[4], pa[5]
-                    local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR")
+                    local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR", nil, probeSpecEnv)
                     if okP and envP and envP.player and envP.player.modDB then
                         envP.player.modDB:NewMod(mName, mType, delta, "SkillElasticityProbe")
                         local okRun = pcall(calcs.perform, envP)
@@ -5103,6 +5449,23 @@ local function handleSkillBaseProfile(req)
         end
     end
 
+    local isTriggered = (mainSkill.skillFlags and mainSkill.skillFlags.triggered == true)
+        or (mainSkill.skillTypes and (mainSkill.skillTypes[SkillType.Triggered] or mainSkill.skillTypes[SkillType.InbuiltTrigger])) == true
+    local isTotem = (mainSkill.skillFlags and mainSkill.skillFlags.totem == true) == true
+    local isBrand = (mainSkill.skillFlags and mainSkill.skillFlags.brand == true) == true
+    local isTrap = (mainSkill.skillFlags and mainSkill.skillFlags.trap == true) == true
+    local isMine = (mainSkill.skillFlags and mainSkill.skillFlags.mine == true) == true
+    local baseDur = tonumber(out.Duration) or 0
+    local baseCd = tonumber(out.SkillCooldown) or 0
+    local actionCost = 1.0
+    if isTriggered or (isMinion and baseDur <= 0.1) then
+        actionCost = 0.0
+    elseif isTotem or isBrand or isMinion or (isDoT and baseDur >= 1.5) or baseCd >= 1.5 then
+        local cycle = math.max(baseDur, baseCd, 1.5)
+        local castSec = 1.0 / math.max(0.5, tonumber(out.Speed) or 1.5)
+        actionCost = math.min(0.40, castSec / cycle)
+    end
+
     return {
         Success = true,
         SkillName = req.SkillGemName,
@@ -5116,6 +5479,14 @@ local function handleSkillBaseProfile(req)
         IsDoT = isDoT,
         IsMinion = isMinion,
         IsRetaliation = isRetal,
+        IsTriggered = isTriggered,
+        IsTotem = isTotem,
+        IsBrand = isBrand,
+        IsTrap = isTrap,
+        IsMine = isMine,
+        BaseDuration = baseDur,
+        BaseCooldown = baseCd,
+        ActionCostPerSec = actionCost,
         GrantedByUniqueName = req.GrantedByUniqueName or "",
         GrantedSkillId = req.GrantedSkillId or "",
         GrantedSkillLevel = tonumber(req.GrantedSkillLevel) or 0,
@@ -5888,8 +6259,18 @@ local function handleCalcSensitivity(req)
         applyBaselineConfig(b, solvedTree ~= nil, solvedTree, equipped)
     end
 
+    local sensSpecEnv = nil
     local function evalOutput(extraName, extraType, extraVal, extraFlags, extraKw)
-        local env = calcs.initEnv(build, "CALCULATOR")
+        local env, cP, cE, cM = calcs.initEnv(build, "CALCULATOR", nil, extraName and sensSpecEnv or nil)
+        if not extraName and cP and cE then
+            sensSpecEnv = {
+                env = env,
+                cachedPlayerDB = cP,
+                cachedEnemyDB = cE,
+                cachedMinionDB = cM,
+                accelerate = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skills = true }
+            }
+        end
         if extraName then
             local mdb = env.player.modDB
             mdb:NewMod(extraName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)

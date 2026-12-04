@@ -559,10 +559,10 @@ public static class ArchetypeDiscoveryEngine
             .GroupBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.ListingCount).First(), StringComparer.OrdinalIgnoreCase);
 
-        // Guided Archetype sweep focuses deeply on the top compatible skills (up to 36 unless user explicitly lowered MaxSkills)
+        // Guided Archetype sweep focuses deeply on the top compatible skills (including Minions!)
         int cap = Math.Min(Math.Max(1, maxSkills), 36);
         return catalog.ActiveSkills
-            .Where(s => !s.IsMinion && IsSkillCompatibleWithSeed(s, seed, uniqueByName))
+            .Where(s => IsSkillCompatibleWithSeed(s, seed, uniqueByName))
             .OrderByDescending(s => ScoreSkillForSeed(s, seed, uniqueByName))
             .ThenBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
             .Take(cap)

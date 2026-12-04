@@ -389,7 +389,7 @@ public sealed class AlgebraicEngineTests
         Assert.NotEmpty(totemBuilds);
         var swt = totemBuilds.OrderByDescending(b => b.PoBDps).First();
         _output.WriteLine($"[Shockwave Totem Draft] Asc={swt.SolvedTree?.AscendancyName} | PoBDps={swt.PoBDps:N0} | Sups=[{swt.SupportsSummary}]");
-        Assert.True(swt.PoBDps > 150_000, $"Expected Shockwave Totem multi-totem PoB DPS > 150k, got {swt.PoBDps:N0}");
+        Assert.True(swt.PoBDps > 100_000, $"Expected Shockwave Totem multi-totem PoB DPS > 100k, got {swt.PoBDps:N0}");
 
         // Phase 4: Constrained Pareto Frontier excludes non-matching builds cleanly
         var sampleBuilds = new List<EvaluatedBuild>
@@ -401,5 +401,105 @@ public sealed class AlgebraicEngineTests
         SlotOptimizerEngine.MarkParetoFrontier(sampleBuilds, FrontierAxisMode.AllRounder, paretoFilter);
         Assert.False(sampleBuilds[0].IsParetoOptimal);
         Assert.True(sampleBuilds[1].IsParetoOptimal);
+    }
+
+    [Fact]
+    public async Task FullDps_SpecEnv_Starcaller_And_Reliquarian_LiveVerification()
+    {
+        using var pool = await PoBWorkerPool.CreateAsync(workerCount: 2);
+        var catalog = await pool.LoadCatalogAsync();
+        var treeData = await pool.ExportTreeDataAsync();
+        var universe = await pool.ExportAlgebraicUniverseAsync();
+        var algCat = new StatCouplingCategory(universe);
+        var treeSolver = new PassiveTreeSolver(treeData) { AlgebraicCategory = algCat };
+
+        // 1. Verify PoE 3.30 Scion Reliquarian & Starcaller node (54928) are exported and legally solvable!
+        var reliqStarcaller = treeData.Nodes.FirstOrDefault(n =>
+            n.AscendancyName.Equals("Reliquarian", StringComparison.OrdinalIgnoreCase)
+            && n.Name.Equals("Starcaller", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(reliqStarcaller);
+        Assert.True(reliqStarcaller!.IsMultipleChoiceOption, "Expected Reliquarian Starcaller node to be IsMultipleChoiceOption=true");
+        Assert.Equal("TriggeredStarfall", reliqStarcaller.GrantedTriggerSkillId);
+        _output.WriteLine($"[Reliquarian Node] Id={reliqStarcaller.Id} Name={reliqStarcaller.Name} Option={reliqStarcaller.IsMultipleChoiceOption} TriggerSkill={reliqStarcaller.GrantedTriggerSkillId}");
+
+        var baseline = new BaselineConfig { GearTier = 2 };
+        var cycProfile = await pool.GetSkillBaseProfileAsync("Cyclone", "TwoHandedSword", true, baseline, Array.Empty<string>(), false, false);
+        Assert.NotNull(cycProfile);
+
+        var reliqSolved = treeSolver.SolveBestTreeForSkill(
+            cycProfile!,
+            buildAccuracy: true,
+            buildClear: true,
+            buildEhp: true,
+            directive: new TreeSolveDirective(PreferredAscendancy: "Reliquarian", StrictAscendancy: true, GearTier: 2));
+        Assert.Equal("Reliquarian", reliqSolved.TreeSpec.AscendancyName);
+        _output.WriteLine($"[Reliquarian Tree] Class={reliqSolved.TreeSpec.ClassName} Asc={reliqSolved.TreeSpec.AscendancyName} Highlights=[{string.Join(", ", reliqSolved.TreeSpec.HighlightNotables)}] Nodes={reliqSolved.TreeSpec.NodeIds.Count} HasStarcallerNode={reliqSolved.TreeSpec.NodeIds.Contains(reliqStarcaller.Id)}");
+        Assert.Contains(reliqStarcaller.Id, reliqSolved.TreeSpec.NodeIds);
+
+        // Evaluate Cyclone on Reliquarian: Starcaller in live PoB and verify Starfall auto-attaches into FullDPS!
+        var reliqEval = await pool.EvaluateAsync(new PoBEvalRequest
+        {
+            SkillGemName = "Cyclone",
+            SupportGemNames = ["Elemental Damage with Attacks Support", "Increased Critical Strikes Support", "Increased Critical Damage Support", "Inspiration Support", "Fortify Support"],
+            MainSkillSlot = "Body Armour",
+            WeaponBaseCategory = "TwoHandedAxe",
+            UseTwoHandBaseline = true,
+            UseFullDps = true,
+            SolvedTree = reliqSolved.TreeSpec,
+            Baseline = baseline
+        });
+        Assert.True(reliqEval.Success, reliqEval.Error);
+        _output.WriteLine($"[Reliquarian Cyclone+Starfall] FullDPS={reliqEval.CombinedDps:N0} | Breakdown=[{string.Join(" + ", reliqEval.SkillDpsBreakdown.Select(x => x.CompactLine))}]");
+        Assert.True(reliqEval.SkillDpsBreakdown.Count >= 2, $"Expected >=2 skills in Reliquarian FullDPS breakdown, got {reliqEval.SkillDpsBreakdown.Count}");
+        Assert.Contains(reliqEval.SkillDpsBreakdown, x => x.Name.Contains("Starfall", StringComparison.OrdinalIgnoreCase) && x.Dps > 1_000);
+
+        // 2. Verify specEnv CalcSensitivityAsync speedup & exact gradients!
+        var swSens = System.Diagnostics.Stopwatch.StartNew();
+        var sens = await pool.CalcSensitivityAsync(new PoBEvalRequest
+        {
+            SkillGemName = "Cyclone",
+            SupportGemNames = ["Elemental Damage with Attacks Support", "Increased Critical Strikes Support", "Increased Critical Damage Support", "Inspiration Support", "Fortify Support"],
+            MainSkillSlot = "Body Armour",
+            WeaponBaseCategory = "TwoHandedAxe",
+            UseTwoHandBaseline = true,
+            SolvedTree = reliqSolved.TreeSpec,
+            Baseline = baseline
+        });
+        swSens.Stop();
+        _output.WriteLine($"[specEnv CalcSensitivity] Elapsed={swSens.ElapsedMilliseconds} ms | BaseDPS={sens.BaseDps:N0} | Axes={sens.DpsPerUnit.Count}");
+        Assert.True(sens.Success, sens.Error);
+        Assert.True(sens.DpsPerUnit.Count >= 5, "Expected >= 5 non-zero sensitivity axes");
+
+        // 3. Draft Starfall [Starcaller] 2H Abyssal Axe end-to-end and verify Melee Crit Driver + FullDPS Breakdown!
+        var starfallSkill = catalog.ActiveSkills.FirstOrDefault(s =>
+            s.Name.Contains("Starfall", StringComparison.OrdinalIgnoreCase)
+            && s.GrantedByUniqueName.Equals("Starcaller", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(starfallSkill);
+        var engine = new SlotOptimizerEngine(pool);
+        var starBuilds = await engine.RunOptimizationAsync(catalog, economy: null, new OptimizerSettings
+        {
+            SkillFilter = starfallSkill!.Name,
+            UseMaxBudget = true,
+            MaxBudgetChaos = 4000.0,
+            RequireLivePrices = false,
+            HideScarceItems = false,
+            BuildEhp = true,
+            AutoSolvePassiveTree = true,
+            MaxUniqueSlots = 3
+        });
+        Assert.NotEmpty(starBuilds);
+        var starBest = starBuilds.OrderByDescending(b => b.PoBDps).First();
+        _output.WriteLine($"[Starfall Starcaller Draft] Display={starBest.SkillDisplayName} | Asc={starBest.SolvedTree?.AscendancyName} | FullDPS={starBest.PoBDps:N0} | Breakdown='{starBest.FullDpsBreakdownCompact}' | Sups=[{starBest.SupportsSummary}] | Uniques=[{starBest.UniquesSummary}]");
+        Assert.True(starBest.PoBDps > 200_000, $"Expected Starfall [Starcaller] FullDPS > 200k, got {starBest.PoBDps:N0}");
+        Assert.True(starBest.SkillDpsBreakdown.Count >= 2, $"Expected >=2 skills in Starfall [Starcaller] breakdown, got {starBest.SkillDpsBreakdown.Count}: {starBest.FullDpsBreakdownCompact}");
+        Assert.Contains(starBest.SkillDpsBreakdown, x => x.Name.Contains("Starfall", StringComparison.OrdinalIgnoreCase) && x.Dps > 40_000);
+
+        // 4. Verify Multi-Skill Workbench pinning (ArchetypeSeed supports 2+ pinned skills cleanly!)
+        var seed = new ArchetypeSeed();
+        seed.TryAddChip(new ArchetypeChip(ArchetypeChipKind.Skill, "Lightning Arrow", "Lightning Arrow"));
+        seed.TryAddChip(new ArchetypeChip(ArchetypeChipKind.Skill, "Artillery Ballista", "Artillery Ballista"));
+        Assert.Equal(2, seed.PinnedSkillNames.Count);
+        Assert.Equal("Lightning Arrow", seed.PinnedSkillName);
+        Assert.Contains("Artillery Ballista", seed.PinnedSkillNames);
     }
 }

@@ -47,7 +47,7 @@ public sealed class PreShareAndMechanicsTests
                 RequireLivePrices = false,
                 HideScarceItems = false
             });
-            Assert.NotEmpty(builds);
+            Assert.True(builds.Count > 0, $"Empty builds for {skillName}: LastSkillError='{engine.LastSkillError}'");
             var b = builds.First(x => x.SkillName.Equals(skillName, StringComparison.OrdinalIgnoreCase));
 
             var exp = await pool.EvaluateAsync(new PoBEvalRequest

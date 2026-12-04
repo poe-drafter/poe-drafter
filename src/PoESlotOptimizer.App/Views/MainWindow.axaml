@@ -590,6 +590,10 @@
                           <TextBlock Classes="muted" Text="PoB Full DPS" FontSize="11" />
                           <TextBlock FontWeight="Bold" Foreground="{DynamicResource BadgeTextBrush}"
                                      Text="{Binding SelectedBuild.DpsCompact, FallbackValue='—'}" />
+                          <TextBlock Classes="muted" FontSize="10"
+                                     IsVisible="{Binding SelectedBuild.HasMultiSkillBreakdown, FallbackValue=False}"
+                                     Text="{Binding SelectedBuild.FullDpsBreakdownCompact, FallbackValue=''}"
+                                     TextTrimming="CharacterEllipsis" />
                         </StackPanel>
                       </Border>
                       <Border Classes="inset" Margin="2,0" ToolTip.Tip="{Binding SelectedBuild.CostTooltip}">
@@ -964,9 +968,9 @@
                           </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                       </DataGridTemplateColumn>
-                      <DataGridTemplateColumn Width="Auto" MinWidth="92" SortMemberPath="ImmunitiesCompact">
+                      <DataGridTemplateColumn Width="Auto" MinWidth="88" SortMemberPath="ImmunitiesCompact">
                         <DataGridTemplateColumn.Header>
-                          <svc:ColumnHeaderInfo Text="Immunities" Tip="Verified PoB immunities — hover for exact %" />
+                          <svc:ColumnHeaderInfo Text="Immune" Tip="Verified PoB immunities — hover for exact %" />
                         </DataGridTemplateColumn.Header>
                         <DataGridTemplateColumn.CellTemplate>
                           <DataTemplate x:DataType="models:EvaluatedBuild">
@@ -977,7 +981,7 @@
                           </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                       </DataGridTemplateColumn>
-                      <DataGridTemplateColumn Width="Auto" MinWidth="60" SortMemberPath="WarningCount">
+                      <DataGridTemplateColumn Width="Auto" MinWidth="84" SortMemberPath="WarningCount">
                         <DataGridTemplateColumn.Header>
                           <svc:ColumnHeaderInfo Text="Health" Tip="Build guardrail status — hover for details" />
                         </DataGridTemplateColumn.Header>
@@ -1048,7 +1052,7 @@
 
                   <!-- 5-Axis Directional Before -> After Telemetry Strip -->
                   <UniformGrid Columns="5">
-                    <Border Classes="inset" Margin="0,0,4,0">
+                    <Border Classes="inset" Margin="0,0,4,0" ToolTip.Tip="{Binding OptDpsBreakdownTooltip}">
                       <StackPanel Spacing="2">
                         <TextBlock Classes="muted" Text="PoB Full DPS" FontSize="11" />
                         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">

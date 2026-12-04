@@ -162,7 +162,12 @@ public sealed class SkillDpsEntry
 {
     public string Name { get; set; } = "";
     public double Dps { get; set; }
+    public int Count { get; set; } = 1;
     public string Trigger { get; set; } = "";
+
+    public string CompactLine =>
+        $"{(Count > 1 ? $"{Count}× " : "")}{Name}{(!string.IsNullOrWhiteSpace(Trigger) && !Trigger.Equals(Name, StringComparison.OrdinalIgnoreCase) ? $" [{Trigger}]" : "")}: "
+        + (Dps >= 1_000_000 ? $"{Dps / 1_000_000.0:0.##}M" : Dps >= 1_000 ? $"{Dps / 1_000.0:0.#}k" : $"{Dps:0}");
 }
 
 public sealed class SkillGroupSummary
@@ -871,8 +876,28 @@ public sealed class EvaluatedBuild
     public string DpsCompact =>
         PoBDps >= 1_000_000 ? $"{PoBDps / 1_000_000.0:0.##}M" :
         PoBDps >= 1_000 ? $"{PoBDps / 1_000.0:0.#}k" : $"{PoBDps:0}";
-    public string DpsTooltip =>
-        $"PoB Full DPS: {PoBDps:N0}\nAdjusted DPS: {EffectiveDps:N0}\nDPS/Chaos: {DpsPerChaos:N0}  |  Scaling: {ScalingMultPer10x:0.00}x per 10x cost (Eff {ScalingEfficiency:0.00})";
+    public List<SkillDpsEntry> SkillDpsBreakdown { get; set; } = new();
+
+    public bool HasMultiSkillBreakdown => SkillDpsBreakdown.Count > 1;
+
+    public string FullDpsBreakdownCompact =>
+        SkillDpsBreakdown.Count > 1
+            ? string.Join(" + ", SkillDpsBreakdown.OrderByDescending(x => x.Dps).Select(x => x.CompactLine))
+            : (SkillDpsBreakdown.Count == 1 ? SkillDpsBreakdown[0].CompactLine : DpsCompact);
+
+    public string DpsTooltip
+    {
+        get
+        {
+            string baseLine = $"PoB Full DPS: {PoBDps:N0}\nAdjusted DPS: {EffectiveDps:N0}\nDPS/Chaos: {DpsPerChaos:N0}  |  Scaling: {ScalingMultPer10x:0.00}x per 10x cost (Eff {ScalingEfficiency:0.00})";
+            if (SkillDpsBreakdown.Count == 0) return baseLine;
+            double sum = Math.Max(1.0, SkillDpsBreakdown.Sum(x => x.Dps));
+            var lines = SkillDpsBreakdown
+                .OrderByDescending(x => x.Dps)
+                .Select(x => $"  • {x.CompactLine} ({x.Dps / sum * 100.0:0}%)");
+            return baseLine + "\nFullDPS Breakdown:\n" + string.Join("\n", lines);
+        }
+    }
     public string EhpCompact => EffectiveHealthPool >= 1000 ? $"{EffectiveHealthPool / 1000.0:0.#}k" : $"{EffectiveHealthPool:0}";
     public string EhpTooltip =>
         $"PoB EHP: {EffectiveHealthPool:N0}  |  Survivability: {SurvivabilityScore:F2}x"

@@ -615,6 +615,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _optAfterDpsText = "—";
     [ObservableProperty] private string _optDeltaDpsText = "";
     [ObservableProperty] private string _optDpsDeltaTag = "Neutral";
+    [ObservableProperty] private string _optDpsBreakdownTooltip = "Path of Building Full DPS breakdown";
 
     [ObservableProperty] private string _optBaselineEhpText = "—";
     [ObservableProperty] private string _optAfterEhpText = "—";
@@ -1690,6 +1691,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void ResetOptimizerTelemetryStrings()
     {
         OptBaselineDpsText = "—"; OptAfterDpsText = "—"; OptDeltaDpsText = ""; OptDpsDeltaTag = "Neutral";
+        OptDpsBreakdownTooltip = "Path of Building Full DPS breakdown";
         OptBaselineEhpText = "—"; OptAfterEhpText = "—"; OptDeltaEhpText = ""; OptEhpDeltaTag = "Neutral";
         OptAfterMaxHitText = "—"; OptBaseMaxHitText = "Phys / Ele"; OptDeltaMaxHitText = ""; OptMaxHitDeltaTag = "Neutral";
         OptMinResText = "—"; OptMinResSubText = "Target 75%"; OptMinResTag = "Neutral";
@@ -1712,6 +1714,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         double dDps = baseEv.CombinedDps > 1 ? (curEv.CombinedDps / baseEv.CombinedDps - 1.0) * 100.0 : 0;
         OptDeltaDpsText = !hasChange ? "Baseline" : $"{dDps:+0.0;-0.0;0.0}%";
         OptDpsDeltaTag = !hasChange ? "Neutral" : dDps >= 0.1 ? "Pos" : dDps <= -0.1 ? "Neg" : "Neutral";
+        if (curEv.SkillDpsBreakdown is { Count: > 0 })
+        {
+            double tot = Math.Max(1.0, curEv.SkillDpsBreakdown.Sum(x => x.Dps));
+            OptDpsBreakdownTooltip = $"PoB Full DPS: {curEv.CombinedDps:N0}\n"
+                + string.Join("\n", curEv.SkillDpsBreakdown
+                    .OrderByDescending(x => x.Dps)
+                    .Select(x => $"  • {x.CompactLine} ({x.Dps / tot * 100.0:0}%)"));
+        }
+        else
+        {
+            OptDpsBreakdownTooltip = $"PoB Full DPS: {curEv.CombinedDps:N0}";
+        }
 
         // 2. Effective HP
         OptBaselineEhpText = Fmt(baseEv.EffectiveHealthPool);

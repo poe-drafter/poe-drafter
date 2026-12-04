@@ -63,6 +63,9 @@ public sealed class TreeNodeExport
     public float X { get; set; }
     public float Y { get; set; }
     public int[] KeystonesInRadius { get; set; } = Array.Empty<int>();
+    public bool IsMultipleChoice { get; set; }
+    public bool IsMultipleChoiceOption { get; set; }
+    public string GrantedTriggerSkillId { get; set; } = "";
 
     public float GetEffectiveBlock(bool usesShield, bool isDualWield, bool usesStaff) =>
         BlockChance
@@ -205,6 +208,18 @@ public sealed class PassiveTreeSolver
         public string[] NotableNames = Array.Empty<string>();
     }
 
+    private sealed class MultipleChoiceAscTemplate
+    {
+        public int ClassId;
+        public string ClassName = "";
+        public int ClassStartIdx;
+        public int AscendClassId;
+        public string AscendancyName = "";
+        public int[] BaseNodeIds = Array.Empty<int>();
+        public TreeNodeExport[] BaseNodes = Array.Empty<TreeNodeExport>();
+        public List<(TreeNodeExport Hub, List<TreeNodeExport> Options)> Hubs = new();
+    }
+
     private readonly TreeNodeExport[] _mainNodes;
     private readonly Dictionary<int, int> _idToMainIdx;
     private readonly Dictionary<int, int> _classStartIdxByClassId;
@@ -226,6 +241,7 @@ public sealed class PassiveTreeSolver
     private readonly int[] _manaSustainNotableIndices;
     private readonly int[] _attributeNotableIndices;
     private readonly List<AscendancyPath> _ascendancyPaths;
+    private readonly List<MultipleChoiceAscTemplate> _multiChoiceAscTemplates = new();
     private readonly List<AuraExport> _auras;
 
     // Neutral 0-dummy BaselineConfig used when evaluating real tree + aura stat vectors
@@ -426,8 +442,8 @@ public sealed class PassiveTreeSolver
 
             foreach (var asc in cls.Ascendancies)
             {
-                // Skip Scion Ascendant's special multi-class-start mechanics (standard 18 ascendancies are clean 4-notable 8-pt trees)
-                if (cls.Name.Equals("Scion", StringComparison.OrdinalIgnoreCase))
+                // Skip Scion Ascendant's cross-class starting point mechanics, while UNLOCKING PoE 3.30 Reliquarian & Luminary!
+                if (asc.Name.Equals("Ascendant", StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (!ascNodesByName.TryGetValue(asc.Name, out var aNodes) || aNodes.Count < 4)
                     continue;
@@ -451,7 +467,7 @@ public sealed class PassiveTreeSolver
                         if (!localAdj[v].Contains(u)) localAdj[v].Add(u);
                 }
 
-                // BFS from Ascendancy start to find shortest path from start to every Notable in this Ascendancy
+                // BFS from Ascendancy start (do NOT traverse through IsMultipleChoiceOption leaves)
                 var dist = new Dictionary<int, int> { [asc.StartNodeId] = 0 };
                 var parent = new Dictionary<int, int>();
                 var q = new Queue<int>();
@@ -459,6 +475,7 @@ public sealed class PassiveTreeSolver
                 while (q.Count > 0)
                 {
                     int cur = q.Dequeue();
+                    if (byId[cur].IsMultipleChoiceOption) continue;
                     foreach (int nb in localAdj[cur])
                     {
                         if (!dist.ContainsKey(nb))
@@ -470,10 +487,6 @@ public sealed class PassiveTreeSolver
                     }
                 }
 
-                var notables = aNodes.Where(n => n.Type == "Notable" && dist.ContainsKey(n.Id)).ToList();
-                var seenKeys = new HashSet<string>();
-
-                // Generate valid connected combinations of up to 4 Notables whose union path uses <= 8 points (excluding start)
                 List<int> TracePath(int targetId)
                 {
                     var path = new List<int>();
@@ -485,6 +498,109 @@ public sealed class PassiveTreeSolver
                     }
                     return path;
                 }
+
+                // Multiple-choice Ascendancy hubs (e.g. PoE 3.30 Scion Reliquarian display cases):
+                // Each hub costs 1 Ascendancy point (plus path travel), and its IsMultipleChoiceOption relic costs 0 pts (1 per hub).
+                // Store lightweight hub templates here and resolve the exact best relic option per hub per skill in PrepareSkillContext!
+                var mcHubs = aNodes.Where(n => n.IsMultipleChoice && dist.ContainsKey(n.Id)).ToList();
+                if (mcHubs.Count > 0)
+                {
+                    var hubEntries = new List<(TreeNodeExport Hub, List<int> Path, List<TreeNodeExport> Options)>();
+                    foreach (var hub in mcHubs)
+                    {
+                        var opts = localAdj[hub.Id]
+                            .Select(id => byId[id])
+                            .Where(n => n.IsMultipleChoiceOption)
+                            .ToList();
+                        if (opts.Count > 0)
+                            hubEntries.Add((hub, TracePath(hub.Id), opts));
+                    }
+
+                    int hc = hubEntries.Count;
+                    var seenMcKeys = new HashSet<string>();
+                    int maxMask = 1 << Math.Min(hc, 12);
+                    var candidateTemplates = new List<(int HubCount, int Cost, MultipleChoiceAscTemplate Tpl)>();
+
+                    // Minimum-point connected Steiner tree on the small non-option ascendancy graph
+                    // (uses ring shortcuts between adjacent Reliquarian Display hubs instead of independent spokes from Start!)
+                    HashSet<int>? ConnectHubsSteiner(List<int> targetHubIds)
+                    {
+                        var connected = new HashSet<int> { asc.StartNodeId };
+                        var remaining = new HashSet<int>(targetHubIds);
+                        while (remaining.Count > 0)
+                        {
+                            // Multi-source BFS from current connected tree to nearest remaining hub
+                            var qS = new Queue<int>();
+                            var parS = new Dictionary<int, int>();
+                            foreach (int cid in connected)
+                            {
+                                qS.Enqueue(cid);
+                                parS[cid] = -1;
+                            }
+                            int found = -1;
+                            while (qS.Count > 0)
+                            {
+                                int u = qS.Dequeue();
+                                if (remaining.Contains(u)) { found = u; break; }
+                                if (byId[u].IsMultipleChoiceOption) continue;
+                                foreach (int nb in localAdj[u])
+                                {
+                                    if (!byId[nb].IsMultipleChoiceOption && !parS.ContainsKey(nb))
+                                    {
+                                        parS[nb] = u;
+                                        qS.Enqueue(nb);
+                                    }
+                                }
+                            }
+                            if (found < 0) return null;
+                            int curN = found;
+                            while (curN >= 0 && !connected.Contains(curN))
+                            {
+                                connected.Add(curN);
+                                curN = parS.TryGetValue(curN, out int pn) ? pn : -1;
+                            }
+                            remaining.Remove(found);
+                        }
+                        connected.Remove(asc.StartNodeId);
+                        return connected;
+                    }
+
+                    for (int mask = 1; mask < maxMask; mask++)
+                    {
+                        var targetHubIds = new List<int>();
+                        var chosenHubs = new List<(TreeNodeExport Hub, List<TreeNodeExport> Options)>();
+                        for (int bit = 0; bit < hc && bit < 12; bit++)
+                        {
+                            if ((mask & (1 << bit)) == 0) continue;
+                            targetHubIds.Add(hubEntries[bit].Hub.Id);
+                            chosenHubs.Add((hubEntries[bit].Hub, hubEntries[bit].Options));
+                        }
+                        var union = ConnectHubsSteiner(targetHubIds);
+                        if (union is null || union.Count == 0 || union.Count > 8) continue;
+                        var sortedBase = union.OrderBy(x => x).ToArray();
+                        string key = asc.Name + "|MC|" + string.Join(",", sortedBase);
+                        if (!seenMcKeys.Add(key)) continue;
+                        candidateTemplates.Add((chosenHubs.Count, sortedBase.Length, new MultipleChoiceAscTemplate
+                        {
+                            ClassId = cls.ClassId,
+                            ClassName = cls.Name,
+                            ClassStartIdx = startIdx,
+                            AscendClassId = asc.AscendClassId,
+                            AscendancyName = asc.Name,
+                            BaseNodeIds = sortedBase,
+                            BaseNodes = sortedBase.Select(id => byId[id]).ToArray(),
+                            Hubs = chosenHubs
+                        }));
+                    }
+                    // Keep maximal hub-count templates (e.g. all 3-hub 8-pt Reliquarian ring layouts!)
+                    int maxHubs = candidateTemplates.Count > 0 ? candidateTemplates.Max(t => t.HubCount) : 0;
+                    foreach (var t in candidateTemplates.Where(t => t.HubCount >= Math.Max(1, maxHubs - 1)).OrderByDescending(t => t.HubCount).ThenByDescending(t => t.Cost).Take(24))
+                        _multiChoiceAscTemplates.Add(t.Tpl);
+                    continue;
+                }
+
+                var notables = aNodes.Where(n => n.Type == "Notable" && !n.IsMultipleChoiceOption && dist.ContainsKey(n.Id)).ToList();
+                var seenKeys = new HashSet<string>();
 
                 var notablePaths = notables.Select(n => (Notable: n, Path: TracePath(n.Id))).ToList();
 
@@ -866,10 +982,10 @@ public sealed class PassiveTreeSolver
             IncCrit = profile.IsDoT ? 0f : 1.00f,
             CritMulti = profile.IsDoT ? 0f : 0.60f
         };
-        var ascBase = new (AscendancyPath, ModFeatureVec, double, double, double, double, double, double, double, double, double)[_ascendancyPaths.Count];
-        for (int i = 0; i < _ascendancyPaths.Count; i++)
+        var ascList = new List<(AscendancyPath, ModFeatureVec, double, double, double, double, double, double, double, double, double)>(_ascendancyPaths.Count + _multiChoiceAscTemplates.Count * 2);
+
+        (AscendancyPath, ModFeatureVec, double, double, double, double, double, double, double, double, double) ScoreAscPath(AscendancyPath ap)
         {
-            var ap = _ascendancyPaths[i];
             var av = new ModFeatureVec();
             double aLife = 0, aEs = 0, aEva = 0, aArm = 0, aSupp = 0, aBlock = 0, aSpBlock = 0, aMaxRes = 0;
             // Activate ascendancy-native charge conditions cleanly. Only feed explicit stat-stacking profiles
@@ -881,6 +997,7 @@ public sealed class PassiveTreeSolver
             if (ap.AscendancyName is "Juggernaut" or "Slayer" or "Chieftain" or "Hierophant") ascConds |= ConditionTokens.HasEndurChg;
             bool isExplicitStacker = stats.Str >= 600f || stats.Dex >= 600f || stats.Int >= 850f || stats.Omni >= 400f || stats.Mana >= 3000f;
             var ascStats = isExplicitStacker ? stats : default;
+            double grantedTriggerMult = 1.0;
             foreach (var an in ap.Nodes)
             {
                 var anbv = an.BaseVec;
@@ -908,6 +1025,13 @@ public sealed class PassiveTreeSolver
                         rv.LogMoreHitGeneric += ascResLog;
                         if (profile.IsDoT) rv.LogMoreAilmentGeneric += ascResLog;
                     }
+                    // Systemic bonus for Ascendancy nodes granting an inbuilt triggered skill (e.g. Reliquarian: Starcaller -> TriggeredStarfall)
+                    // on Melee Attack hit drivers so PoB's native FullDPS evaluates the triggered synergy!
+                    if (!string.IsNullOrEmpty(an.GrantedTriggerSkillId) && profile.IsAttack && profile.IsMelee && !profile.IsDoT)
+                    {
+                        double speedBonus = Math.Clamp(profile.BaseSpeed / 1.4, 1.0, 2.2);
+                        grantedTriggerMult *= 1.40 * Math.Pow(speedBonus, 0.35);
+                    }
                 }
                 av.AddInPlace(in rv);
                 aLife += an.IncLife;
@@ -922,10 +1046,95 @@ public sealed class PassiveTreeSolver
             var combined = midRef;
             combined.AddInPlace(in av);
             var (dps, _) = MatrixBuildScreener.EvaluateVector(profile, in combined, ZeroDummyBaseline, 0, 0);
+            dps *= grantedTriggerMult;
             if ((av.Flags & FeatureFlags.GlassCannon) != 0)
                 dps *= 0.84;
-            ascBase[i] = (ap, av, dps, aLife, aEs, aEva, aArm, aSupp, aBlock, aSpBlock, aMaxRes);
+            return (ap, av, dps, aLife, aEs, aEva, aArm, aSupp, aBlock, aSpBlock, aMaxRes);
         }
+
+        for (int i = 0; i < _ascendancyPaths.Count; i++)
+            ascList.Add(ScoreAscPath(_ascendancyPaths[i]));
+
+        // Dynamically resolve multiple-choice Ascendancy templates (e.g. PoE 3.30 Scion Reliquarian) for this exact skill:
+        // Pick the #1 highest-scoring relic option per display hub (O(options) per hub, zero combinatorial explosion!)
+        // AND if any hub contains a GrantedTriggerSkillId relic (e.g. Starcaller 54928), also emit a trigger-focused variant!
+        foreach (var tpl in _multiChoiceAscTemplates)
+        {
+            var bestOpts = new List<TreeNodeExport>(tpl.Hubs.Count);
+            var trigOpts = new List<TreeNodeExport>(tpl.Hubs.Count);
+            bool hasDistinctTriggerVariant = false;
+
+            foreach (var (hub, options) in tpl.Hubs)
+            {
+                TreeNodeExport bestOpt = options[0];
+                double bestOptScore = double.NegativeInfinity;
+                TreeNodeExport? bestTrigOpt = null;
+                double bestTrigScore = double.NegativeInfinity;
+
+                foreach (var opt in options)
+                {
+                    var probePath = new AscendancyPath
+                    {
+                        ClassId = tpl.ClassId,
+                        ClassName = tpl.ClassName,
+                        ClassStartIdx = tpl.ClassStartIdx,
+                        AscendClassId = tpl.AscendClassId,
+                        AscendancyName = tpl.AscendancyName,
+                        NodeIds = [opt.Id],
+                        Nodes = [opt],
+                        NotableNames = [opt.Name]
+                    };
+                    var sc = ScoreAscPath(probePath);
+                    double totalScore = sc.Item3 * (1.0 + sc.Item4 * 0.45 + sc.Item5 * 0.35 + sc.Item8 * 0.008 + sc.Item11 * 0.04);
+                    if (totalScore > bestOptScore)
+                    {
+                        bestOptScore = totalScore;
+                        bestOpt = opt;
+                    }
+                    if (!string.IsNullOrEmpty(opt.GrantedTriggerSkillId) && profile.IsAttack && profile.IsMelee && !profile.IsDoT)
+                    {
+                        if (totalScore > bestTrigScore)
+                        {
+                            bestTrigScore = totalScore;
+                            bestTrigOpt = opt;
+                        }
+                    }
+                }
+                bestOpts.Add(bestOpt);
+                if (bestTrigOpt is not null && bestTrigOpt.Id != bestOpt.Id)
+                {
+                    trigOpts.Add(bestTrigOpt);
+                    hasDistinctTriggerVariant = true;
+                }
+                else
+                {
+                    trigOpts.Add(bestOpt);
+                }
+            }
+
+            AscendancyPath MaterializeMc(List<TreeNodeExport> chosenOpts)
+            {
+                var ids = tpl.BaseNodeIds.Concat(chosenOpts.Select(o => o.Id)).Distinct().OrderBy(x => x).ToArray();
+                var nodes = tpl.BaseNodes.Concat(chosenOpts).DistinctBy(n => n.Id).OrderBy(n => n.Id).ToArray();
+                return new AscendancyPath
+                {
+                    ClassId = tpl.ClassId,
+                    ClassName = tpl.ClassName,
+                    ClassStartIdx = tpl.ClassStartIdx,
+                    AscendClassId = tpl.AscendClassId,
+                    AscendancyName = tpl.AscendancyName,
+                    NodeIds = ids,
+                    Nodes = nodes,
+                    NotableNames = chosenOpts.Select(o => o.Name).ToArray()
+                };
+            }
+
+            ascList.Add(ScoreAscPath(MaterializeMc(bestOpts)));
+            if (hasDistinctTriggerVariant)
+                ascList.Add(ScoreAscPath(MaterializeMc(trigOpts)));
+        }
+
+        var ascBase = ascList.ToArray();
 
         var ctxOut = new PreparedSkillTreeContext
         {
@@ -1551,8 +1760,10 @@ public sealed class PassiveTreeSolver
             TryAnchorKeystone("Crimson Dance", maxTravelPts: 8);
 
         // Precise Technique: Non-crit attack + Accuracy > Max Life -> +40% More Attack Damage!
-        // Only activate when Build Accuracy is ON (for Attacks), low base crit, and nearby on Ranger/Duelist/Shadow side.
-        if (buildAccuracy && profile.IsAttack && !profile.IsDoT
+        // NEVER take Precise Technique ("Never deal Critical Strikes") on Triggered / Crit-trigger skills (e.g. Starfall [Starcaller], Reliquarian: Starcaller)!
+        bool requiresCrits = profile.IsTriggered
+            || ascPath.Nodes.Any(n => !string.IsNullOrEmpty(n.GrantedTriggerSkillId));
+        if (buildAccuracy && profile.IsAttack && !profile.IsDoT && !requiresCrits
             && (curVec.Flags & FeatureFlags.NoCrit) == 0
             && profile.BaseCritChance <= 0.068f
             && curVec.CritMulti < 0.30f
@@ -1763,7 +1974,7 @@ public sealed class PassiveTreeSolver
                     bool isRt = targetNode.Name.Equals("Resolute Technique", StringComparison.OrdinalIgnoreCase);
                     bool isEo = targetNode.Name.Equals("Elemental Overload", StringComparison.OrdinalIgnoreCase);
                     if (!isRt && !isEo) continue;
-                    if (isRt && (hasPreciseTechnique || curVec.IncCrit > 0.8f || curVec.CritMulti > 0.4f || !profile.IsAttack))
+                    if (isRt && (hasPreciseTechnique || requiresCrits || curVec.IncCrit > 0.8f || curVec.CritMulti > 0.4f || !profile.IsAttack))
                         continue;
                     if (isEo && (curVec.CritMulti > 0.4f || profile.IsDoT))
                         continue;

@@ -82,6 +82,12 @@ public sealed class ArchetypeSeed
     public string PinnedSkillName =>
         Chips.FirstOrDefault(c => c.Kind == ArchetypeChipKind.Skill)?.Key ?? "";
 
+    public List<string> PinnedSkillNames =>
+        Chips.Where(c => c.Kind == ArchetypeChipKind.Skill)
+            .Select(c => c.Key)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
     public string PreferredAscendancy =>
         Chips.FirstOrDefault(c => c.Kind == ArchetypeChipKind.Ascendancy)?.Key ?? "";
 
@@ -141,6 +147,15 @@ public sealed class ArchetypeSeed
         switch (incoming.Kind)
         {
             case ArchetypeChipKind.Skill:
+                // Support Multi-Active-Skill FullDPS builds (up to 3 pinned active skills: 1st = Main, 2nd/3rd = FullDPS companions!)
+                var existingSkills = Chips.Where(c => c.Kind == ArchetypeChipKind.Skill).ToList();
+                if (existingSkills.Count >= 3)
+                {
+                    Chips.Remove(existingSkills[0]);
+                    replaced.Add(existingSkills[0].DisplayLabel);
+                }
+                break;
+
             case ArchetypeChipKind.Ascendancy:
             case ArchetypeChipKind.Timeless:
                 RemoveWhere(c => c.Kind == incoming.Kind, replaced);

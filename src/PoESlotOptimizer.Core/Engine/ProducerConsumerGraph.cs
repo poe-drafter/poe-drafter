@@ -277,8 +277,11 @@ public sealed class ProducerConsumerGraph
         var reqs = GetConsumerRequirements(skill);
         foreach (var r in reqs)
         {
+            // Promote ONLY mandatory Producer-Consumer bridges (Blade Blast, Detonate Dead, Hexblast, Starfall [Starcaller])
+            // plus native Brand Recall / Slam Exertion loops — NOT optional ProxyHost (which matches nearly every spell/bow skill
+            // and would bypass Hyperband successive halving on 300+ skills!).
             if (r.Mandatory
-                || r.Token is FactorToken.InstantCooldown or FactorToken.Exertion or FactorToken.ProxyHost)
+                || r.Token is FactorToken.InstantCooldown or FactorToken.Exertion)
                 return true;
         }
         return false;
@@ -427,6 +430,14 @@ public sealed class ProducerConsumerGraph
         {
             reqs.Add(new ConsumerRequirement(FactorToken.CritHitClock, DemandPerUse: 1.0, MaxStageCap: 7, Mandatory: false));
             reqs.Add(new ConsumerRequirement(FactorToken.BrandAttachment, DemandPerUse: 1.0, MaxStageCap: 5, Mandatory: false));
+        }
+
+        // 4b. Item-granted InbuiltTrigger skills (e.g. Starfall [Starcaller], Molten Burst [Ngamahu's Flame]):
+        // They live in their granting item's sockets (up to 6 supports) and require a high-APS Melee/Attack Crit trigger driver in Body Armour!
+        bool isInbuiltTrigger = skill.IsItemGranted && (HasSkillType("InbuiltTrigger") || HasSkillType("Triggered"));
+        if (isInbuiltTrigger)
+        {
+            reqs.Add(new ConsumerRequirement(FactorToken.CritHitClock, DemandPerUse: 1.0, MaxStageCap: 10, Mandatory: true));
         }
 
         // 5. Slam / Melee Exertion consumers (Autoexertion warcry loop)
@@ -678,7 +689,51 @@ public sealed class ProducerConsumerGraph
                     TreeDirective: new TreeSolveDirective(AnchorKeystones: ["Runebinder"], PreferBrandLoop: true)));
             }
 
-            // --- E. 2-Hop Cyclone / Lancing Steel -> Cast On Critical Strike -> Spell ---
+            // --- E. CritHitClock: (E1) InbuiltTrigger Item-Granted Skills (e.g. Starfall [Starcaller]) OR (E2) Cyclone CoC Spell ---
+            else if (req.Token == FactorToken.CritHitClock && skill.IsItemGranted)
+            {
+                // Keep ALL mainSlotCap supports inside the granting item (e.g. 6 supports in Starcaller 2H Axe!),
+                // and test high-APS Melee Crit Driver candidates in Body Armour (6L, IncludeInFullDPS = true) so PoB's
+                // native CalcTriggers + FullDPS discovers the highest-DPS trigger driver (Cyclone, Static Strike, Double Strike, Flicker Strike)!
+                string driverSlot = mainSlot.Equals("Body Armour", StringComparison.OrdinalIgnoreCase) ? "Gloves" : "Body Armour";
+                int driverCap = Math.Max(1, getSlotSocketCap(driverSlot) - 1);
+                var driverCandidates = new (string Gem, string[] Sups, string Tag, double ClearGain)[]
+                {
+                    ("Cyclone", ["Faster Attacks", "Increased Critical Strikes", "Inspiration", "Elemental Damage with Attacks", "Fortify"], "Hold-to-spin 300% AS crit clock", 18),
+                    ("Static Strike", ["Multistrike", "Faster Attacks", "Increased Critical Strikes", "Elemental Damage with Attacks", "Increased Duration"], "Passive shockwave beams while moving", 15),
+                    ("Double Strike", ["Multistrike", "Faster Attacks", "Increased Critical Strikes", "Elemental Damage with Attacks", "Ruthless"], "Double-hit high-APS bossing driver", 8),
+                    ("Flicker Strike", ["Multistrike", "Faster Attacks", "Increased Critical Strikes", "Elemental Damage with Attacks", "Melee Splash"], "Teleport high-APS clear driver", 24),
+                    ("Smite", ["Multistrike", "Faster Attacks", "Increased Critical Strikes", "Elemental Damage with Attacks", "Trinity"], "Flat lightning aura + melee trigger driver", 14)
+                };
+
+                foreach (var (drvGem, rawSups, desc, clrGain) in driverCandidates)
+                {
+                    if (!HasGem(drvGem)) continue;
+                    var sups = rawSups.Where(HasSupport).Select(CanonicalSupport).Take(driverCap).ToList();
+                    graphs.Add(new MaterializedFactorGraph(
+                        ComboLabel: $"{drvGem} Trigger Driver",
+                        MainSlot: mainSlot,
+                        MainSupports: baseMainSupports.Take(Math.Max(1, mainSlotCap)).ToList(),
+                        SecondaryGroups: new()
+                        {
+                            new()
+                            {
+                                SkillGemName = drvGem,
+                                SupportGemNames = sups,
+                                Slot = driverSlot,
+                                IncludeInFullDPS = true
+                            }
+                        },
+                        SecondaryRoles: new() { "Trigger Driver 6L" },
+                        IsOneButton: true,
+                        MainSkillStageCount: 0,
+                        MainSkillCount: 1,
+                        MainActiveSkillIndex: 1,
+                        ExpectedEaseGain: 16,
+                        ExpectedClearGain: clrGain,
+                        FlowSummary: $"{drvGem} ({desc}) → triggers {skill.Name} in FullDPS"));
+                }
+            }
             else if (req.Token == FactorToken.CritHitClock && mainSlotCap >= 6)
             {
                 // Pick Cyclone as universal hold-to-spin CoC trigger clock

@@ -1777,6 +1777,7 @@ public sealed class SlotOptimizerEngine
                 bool isHighPriorityFg = matchesSeedDelivery
                     || fg.MainSkillStageCount > 0
                     || fg.MainSkillCount > 1
+                    || fg.ComboLabel.Contains("Trigger Driver", StringComparison.OrdinalIgnoreCase)
                     || fg.ComboLabel.Contains("Blade Vortex", StringComparison.OrdinalIgnoreCase)
                     || fg.ComboLabel.Contains("Desecrate", StringComparison.OrdinalIgnoreCase)
                     || fg.ComboLabel.Contains("Blasphemy", StringComparison.OrdinalIgnoreCase)
@@ -1825,6 +1826,47 @@ public sealed class SlotOptimizerEngine
                     MainSkillCount: fg.MainSkillCount,
                     MainActiveSkillIndex: fg.MainActiveSkillIndex,
                     OverrideTree: fgTree));
+            }
+        }
+
+        // Multi-Skill Workbench Support: when the user pins 2+ active skills in ArchetypeSeed,
+        // socket the 2nd & 3rd pinned active skills into free 6L/4L slots with IncludeInFullDPS = true!
+        if (!fastScreenOnly && activeSeed is { PinnedSkillNames.Count: >= 2 })
+        {
+            var pinnedSecGroups = new List<SecondarySkillGroupRequest>();
+            var pinnedSecRoles = new List<string>();
+            var occupied = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { winMainSlot, "Boots" };
+            var preferredSlots = new[] { "Body Armour", "Weapon 1", "Helmet", "Gloves", "Weapon 2" };
+            foreach (var extraSkillName in activeSeed.PinnedSkillNames.Skip(1))
+            {
+                if (extraSkillName.Equals(skill.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                string? slotPick = preferredSlots.FirstOrDefault(sl =>
+                    !occupied.Contains(sl) && GetSlotLinkableSockets(sl, domainForSkill, prunedUniques) >= 3);
+                if (slotPick is null) break;
+                occupied.Add(slotPick);
+                int supCap = Math.Max(1, GetSlotLinkableSockets(slotPick, domainForSkill, prunedUniques) - 1);
+                var supList = winner.SupportNames
+                    .Where(s => !s.Contains("Cast On Critical", StringComparison.OrdinalIgnoreCase))
+                    .Take(supCap)
+                    .ToList();
+                pinnedSecGroups.Add(new SecondarySkillGroupRequest
+                {
+                    SkillGemName = extraSkillName,
+                    SupportGemNames = supList,
+                    Slot = slotPick,
+                    IncludeInFullDPS = true
+                });
+                pinnedSecRoles.Add($"Pinned {supList.Count + 1}L");
+            }
+            if (pinnedSecGroups.Count > 0)
+            {
+                multiCandidates.Insert(0, new MultiLinkCandidate(
+                    winMainSlot,
+                    winner.SupportNames,
+                    pinnedSecGroups,
+                    pinnedSecRoles,
+                    IsOneButton: false,
+                    ComboLabel: "Pinned Multi-Skill: " + string.Join(" + ", pinnedSecGroups.Select(g => g.SkillGemName))));
             }
         }
 
@@ -2268,24 +2310,46 @@ public sealed class SlotOptimizerEngine
                 if (settings.UseMaxBudget && candTotalCost > maxBudget * 1.05) continue;
 
                 double eff = ComputeEffectiveDps(ev, candUniques.Values, settings, skill.Name, cand.MainSupports);
-                if (eff < winEffDps * 0.65) continue;
+                bool isPinnedMulti = cand.ComboLabel.StartsWith("Pinned Multi-Skill:", StringComparison.OrdinalIgnoreCase);
+                bool isMandatoryTriggerDriver = skill.IsItemGranted && cand.ComboLabel.Contains("Trigger Driver", StringComparison.OrdinalIgnoreCase);
+                // Honest Action-Budget Constraint (1 - a_2): periodic 2-button FullDPS companions spend ~8% of player
+                // cast/attack time refreshing, so they ONLY win when their real PoB FullDPS gain beats that opportunity cost!
+                double actionBudgetMult = (!cand.IsOneButton && !isPinnedMulti && cand.Secondaries.Any(s => s.IncludeInFullDPS)) ? 0.92 : 1.0;
+                double evalEff = eff * actionBudgetMult;
+                if (!isPinnedMulti && !isMandatoryTriggerDriver && evalEff < winEffDps * 0.65) continue;
 
                 double candUptime = ComputeResourceSustainUptime(ev, cand.MainSupports);
-                if (candUptime < 0.70 && baseUptimeCheck >= 0.85) continue;
+                if (!isPinnedMulti && !isMandatoryTriggerDriver && candUptime < 0.70 && baseUptimeCheck >= 0.85) continue;
 
                 var candFeel = BuildFeelEvaluator.Evaluate(
                     skill, ev, cand.MainSupports, cand.Secondaries, candUniques.Values,
                     candTree, cand.IsOneButton, candUptime, cand.ComboLabel);
                 double candSurv = BuildFeelEvaluator.ComputeSurvivability(ev).SurvivabilityScore;
                 double candObj = BuildFeelEvaluator.ComputeMultiFactorObjective(
-                    eff, ev.EffectiveHealthPool, candFeel.ClearScore, candFeel.EaseScore,
+                    evalEff, ev.EffectiveHealthPool, candFeel.ClearScore, candFeel.EaseScore,
                     ev.HitChance, skill.IsAttack, settings.BuildAccuracy, settings.BuildClear, settings.BuildEhp,
                     survivabilityScore: candSurv);
 
-                bool strongDpsWin = eff > winEffDps * 1.08;
+                bool strongDpsWin = evalEff > winEffDps * 1.08;
                 bool strongObjectiveWin = candObj > baseMultiObjective * 1.07;
-                if ((strongDpsWin || strongObjectiveWin) && candObj > bestScore)
+                if (isPinnedMulti || isMandatoryTriggerDriver || ((strongDpsWin || strongObjectiveWin) && candObj > bestScore))
                 {
+                    if (isPinnedMulti && bestCandIdx >= 0 && multiCandidates[bestCandIdx].ComboLabel.StartsWith("Pinned Multi-Skill:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (candObj <= bestScore) continue;
+                    }
+                    else if (!isPinnedMulti && bestCandIdx >= 0 && multiCandidates[bestCandIdx].ComboLabel.StartsWith("Pinned Multi-Skill:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    else if (!isMandatoryTriggerDriver && bestCandIdx >= 0 && skill.IsItemGranted && multiCandidates[bestCandIdx].ComboLabel.Contains("Trigger Driver", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    else if (isMandatoryTriggerDriver && bestCandIdx >= 0 && multiCandidates[bestCandIdx].ComboLabel.Contains("Trigger Driver", StringComparison.OrdinalIgnoreCase) && candObj <= bestScore)
+                    {
+                        continue;
+                    }
                     bestScore = candObj;
                     bestCandIdx = ci;
                     bestMultiEval = ev;
@@ -2983,6 +3047,7 @@ public sealed class SlotOptimizerEngine
                 TotalSlotsUsed = totalSlots,
                 PoBDps = winEval.CombinedDps,
                 EffectiveDps = winEffDps,
+                SkillDpsBreakdown = winEval.SkillDpsBreakdown.ToList(),
                 ScalingElasticity = Math.Round(elasticity, 3),
                 ScalingMultPer10x = scalingMult,
                 SlotElasticity = uniqueSlots > 0 ? Math.Round(slotGain / uniqueSlots, 3) : 0.0,
@@ -3202,7 +3267,60 @@ public sealed class SlotOptimizerEngine
                     [new SecondarySkillGroupRequest { SkillGemName = mfSkill, SupportGemNames = mfSups.Take(mfSupsMax).ToList(), Slot = mfSlot, IncludeInFullDPS = true }],
                     [$"Manaforged {Math.Min(mfSups.Count, mfSupsMax) + 1}L"],
                     IsOneButton: true));
+
+                // 1b. BOW BALLISTA TOTEM 6L (2-button single-target FullDPS companion in the 2nd 6-link!)
+                if (!oneButtonOnly && mfSockets >= 5 && !skill.Name.Contains("Ballista", StringComparison.OrdinalIgnoreCase))
+                {
+                    var balSups = isChaosOrPhys
+                        ? new List<string> { "Vicious Projectiles", "Void Manipulation", "Deadly Ailments", "Unbound Ailments", "Focused Ballista" }
+                        : new List<string> { "Elemental Damage with Attacks", "Focused Ballista", "Increased Critical Damage", "Added Cold Damage", "Inspiration" };
+                    list.Add(new MultiLinkCandidate(
+                        mainSlot,
+                        mainSupports,
+                        [new SecondarySkillGroupRequest { SkillGemName = "Artillery Ballista", SupportGemNames = balSups.Take(mfSupsMax).ToList(), Slot = mfSlot, IncludeInFullDPS = true }],
+                        [$"Ballista {Math.Min(balSups.Count, mfSupsMax) + 1}L"],
+                        IsOneButton: false,
+                        ComboLabel: "Artillery Ballista 6L"));
+                }
             }
+        }
+
+        // 1c. MINION BUILDS: Permanent Golem / Army FullDPS companion + Flesh Offering buff engine!
+        if (skill.IsMinion && free4LSlot is not null)
+        {
+            if (!skill.Name.Equals("Summon Carrion Golem", StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(new MultiLinkCandidate(
+                    mainSlot,
+                    mainSupports,
+                    [new SecondarySkillGroupRequest { SkillGemName = "Summon Carrion Golem", SupportGemNames = ["Minion Damage", "Feeding Frenzy", "Meat Shield"], Slot = free4LSlot, IncludeInFullDPS = true }],
+                    ["Companion Golem 4L"],
+                    IsOneButton: true,
+                    ComboLabel: "Carrion Golem + Feeding Frenzy"));
+            }
+            if (!oneButtonOnly)
+            {
+                list.Add(new MultiLinkCandidate(
+                    mainSlot,
+                    mainSupports,
+                    [new SecondarySkillGroupRequest { SkillGemName = "Flesh Offering", SupportGemNames = ["Desecrate", "Increased Duration"], Slot = free4LSlot, IncludeInFullDPS = false }],
+                    ["Offering Buff 3L"],
+                    IsOneButton: false,
+                    ComboLabel: "Desecrate + Flesh Offering"));
+            }
+        }
+
+        // 1d. CHAOS BUILDS: Wither Spell Totem 4L (massive PoB Withered debuff + honest 2-button action budget!)
+        if (!oneButtonOnly && !skill.IsMinion && free4LSlot is not null && gemTags.Contains("chaos")
+            && !skill.Name.Equals("Wither", StringComparison.OrdinalIgnoreCase))
+        {
+            list.Add(new MultiLinkCandidate(
+                mainSlot,
+                mainSupports,
+                [new SecondarySkillGroupRequest { SkillGemName = "Wither", SupportGemNames = ["Spell Totem", "Multiple Totems", "Faster Casting"], Slot = free4LSlot, IncludeInFullDPS = false }],
+                ["Wither Totem 4L"],
+                IsOneButton: false,
+                ComboLabel: "Wither Spell Totem"));
         }
 
         // 2. EQUIPPED TRIGGER ITEMS (auto-detected from PoB ExtraSupport trigger mods: Wing of the Wyvern, Cospri's, Mjolner, Poet's Pen, Asenath's)

@@ -562,6 +562,7 @@ public sealed class PoBWorkerPool : IDisposable
                 {
                     Name = el.TryGetProperty("Name", out var nm) ? nm.GetString() ?? "" : "",
                     Dps = GetDouble(el, "Dps"),
+                    Count = Math.Max(1, (int)GetDouble(el, "Count")),
                     Trigger = el.TryGetProperty("Trigger", out var tr) ? tr.GetString() ?? "" : ""
                 });
             }
@@ -923,7 +924,10 @@ public sealed class PoBWorkerPool : IDisposable
                     EnduranceMax = (float)GetDouble(nEl, "EnduranceMax"),
                     MoveSpeed = (float)GetDouble(nEl, "MoveSpeed"),
                     X = (float)GetDouble(nEl, "X"),
-                    Y = (float)GetDouble(nEl, "Y")
+                    Y = (float)GetDouble(nEl, "Y"),
+                    IsMultipleChoice = nEl.TryGetProperty("IsMultipleChoice", out var imc) && imc.ValueKind == JsonValueKind.True,
+                    IsMultipleChoiceOption = nEl.TryGetProperty("IsMultipleChoiceOption", out var imco) && imco.ValueKind == JsonValueKind.True,
+                    GrantedTriggerSkillId = nEl.TryGetProperty("GrantedTriggerSkillId", out var gts) && gts.ValueKind == JsonValueKind.String ? gts.GetString() ?? "" : ""
                 };
                 if (nEl.TryGetProperty("Neighbors", out var nbArr) && nbArr.ValueKind == JsonValueKind.Array)
                     node.Neighbors = nbArr.EnumerateArray().Select(x => x.GetInt32()).ToArray();
@@ -1155,6 +1159,14 @@ public sealed class PoBWorkerPool : IDisposable
             IsDoT = root.TryGetProperty("IsDoT", out var idot) && idot.GetBoolean(),
             IsMinion = root.TryGetProperty("IsMinion", out var imin) && imin.GetBoolean(),
             IsRetaliation = root.TryGetProperty("IsRetaliation", out var iret) && iret.GetBoolean(),
+            IsTriggered = root.TryGetProperty("IsTriggered", out var itrig) && itrig.GetBoolean(),
+            IsTotem = root.TryGetProperty("IsTotem", out var itot) && itot.GetBoolean(),
+            IsBrand = root.TryGetProperty("IsBrand", out var ibrd) && ibrd.GetBoolean(),
+            IsTrap = root.TryGetProperty("IsTrap", out var itrp) && itrp.GetBoolean(),
+            IsMine = root.TryGetProperty("IsMine", out var imne) && imne.GetBoolean(),
+            BaseDuration = (float)GetDouble(root, "BaseDuration"),
+            BaseCooldown = (float)GetDouble(root, "BaseCooldown"),
+            ActionCostPerSec = root.TryGetProperty("ActionCostPerSec", out var acp) && acp.ValueKind == JsonValueKind.Number ? (float)acp.GetDouble() : 1.0f,
             GrantedByUniqueName = root.TryGetProperty("GrantedByUniqueName", out var gbu) ? gbu.GetString() ?? "" : grantedByUniqueName,
             GrantedSkillId = root.TryGetProperty("GrantedSkillId", out var gsid) ? gsid.GetString() ?? "" : grantedSkillId,
             GrantedSkillLevel = (int)GetDouble(root, "GrantedSkillLevel"),

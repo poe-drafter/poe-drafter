@@ -510,10 +510,10 @@ public partial class MainWindow : Window
             await refreshTask;
             await Task.Delay(80);
 
-            // 3. Immediately glide to "Draft Builds", click it, and sweep live progress bar briskly (4x during sweep)
+            // 3. Immediately glide to "Draft Builds", click it, and sweep live progress bar briskly (6x during sweep)
             await GlideCursorAsync(CenterOf(UnifiedOptimizeButton), 420);
             await PulseClickAsync();
-            captureStride = 4;
+            captureStride = 6;
             var draftTask = vm.UnifiedOptimizeCommand.CanExecute(null)
                 ? vm.UnifiedOptimizeCommand.ExecuteAsync(null)
                 : Task.CompletedTask;

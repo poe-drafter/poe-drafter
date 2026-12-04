@@ -157,7 +157,7 @@ public sealed class EvalCacheRepository
     /// telemetry fields change. Normal solver/UI upgrades preserve valid pure-PoB eval_cache hits
     /// while clearing solver-derived last_run_cache + surrogate_residuals!
     /// </summary>
-    public const string PhysicsSchemaVersion = "phys_v038";
+    public const string PhysicsSchemaVersion = "phys_v039";
 
     /// <summary>
     /// Smart upgrade cache management whenever a new PoE Drafter version launches:
@@ -553,7 +553,7 @@ public sealed class EvalCacheRepository
     }
 
     public static string ComputeSkillProfileKey(string baselineHash, string skill, string weaponCat, bool exclAwak, bool exclExcep, bool useTwoHand = false, string offhandMode = "")
-        => Sha256Short($"P3|{baselineHash}|{skill}|{weaponCat}|{(useTwoHand ? "2H" : (string.IsNullOrEmpty(offhandMode) ? "1H" : $"1H:{offhandMode}"))}|{exclAwak}|{exclExcep}");
+        => Sha256Short($"P4|{baselineHash}|{skill}|{weaponCat}|{(useTwoHand ? "2H" : (string.IsNullOrEmpty(offhandMode) ? "1H" : $"1H:{offhandMode}"))}|{exclAwak}|{exclExcep}");
 
     public bool TryGetSkillProfile(string key, out SkillBaseProfile? result)
     {
