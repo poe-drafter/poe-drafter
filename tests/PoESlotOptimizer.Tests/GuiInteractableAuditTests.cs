@@ -52,27 +52,39 @@ public class GuiInteractableAuditTests
             auditedCount++;
             string name = el.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml"))?.Value ?? $"(unnamed {tag})";
 
-            // 1. Every Button must have a valid Command binding OR Click handler on MainWindow
+            // 1. Every Button must have a valid Command binding, Click handler on MainWindow, OR an attached Button.Flyout
             if (tag == "Button")
             {
                 string? cmdAttr = el.Attribute("Command")?.Value;
                 string? clickAttr = el.Attribute("Click")?.Value;
-                Assert.True(!string.IsNullOrWhiteSpace(cmdAttr) || !string.IsNullOrWhiteSpace(clickAttr),
-                    $"Button '{name}' has neither Command nor Click handler!");
+                bool hasFlyout = el.Elements().Any(c => c.Name.LocalName == "Button.Flyout");
+                Assert.True(!string.IsNullOrWhiteSpace(cmdAttr) || !string.IsNullOrWhiteSpace(clickAttr) || hasFlyout,
+                    $"Button '{name}' has neither Command, Click handler, nor Flyout!");
 
                 if (!string.IsNullOrWhiteSpace(cmdAttr))
                 {
-                    var m = bindingRx.Match(cmdAttr);
-                    Assert.True(m.Success, $"Button '{name}' Command binding invalid: {cmdAttr}");
-                    var prop = vmType.GetProperty(m.Groups[1].Value);
-                    Assert.NotNull(prop);
+                    if (cmdAttr.Contains("$parent[Window]", StringComparison.Ordinal))
+                    {
+                        int lastDot = cmdAttr.LastIndexOf('.');
+                        int endBrace = cmdAttr.IndexOfAny(['}', ',', ' '], Math.Max(0, lastDot));
+                        string propName = lastDot > 0 ? cmdAttr[(lastDot + 1)..(endBrace > lastDot ? endBrace : cmdAttr.Length)].Trim() : "";
+                        var prop = vmType.GetProperty(propName);
+                        Assert.NotNull(prop);
+                    }
+                    else
+                    {
+                        var m = bindingRx.Match(cmdAttr);
+                        Assert.True(m.Success, $"Button '{name}' Command binding invalid: {cmdAttr}");
+                        var prop = vmType.GetProperty(m.Groups[1].Value);
+                        Assert.NotNull(prop);
+                    }
                 }
                 if (!string.IsNullOrWhiteSpace(clickAttr))
                 {
                     var meth = winType.GetMethod(clickAttr, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                     Assert.NotNull(meth);
                 }
-                _output.WriteLine($"  [OK] Button {name} -> {cmdAttr ?? clickAttr}");
+                _output.WriteLine($"  [OK] Button {name} -> {cmdAttr ?? clickAttr ?? "<Button.Flyout>"}");
             }
 
             // 2. Every NumericUpDown.Value MUST bind to decimal or decimal? (Avalonia 11 requirement!)

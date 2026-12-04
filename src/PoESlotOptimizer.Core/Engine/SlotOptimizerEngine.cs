@@ -48,8 +48,8 @@ public sealed class SlotOptimizerEngine
         "Arcane Cloak", "Second Wind", "Urgent Orders", "Eternal Blessing", "Guardian's Blessing",
         "Divine Blessing", "Spell Totem", "Ballista Totem", "High-Impact Mine", "Blastchain Mine",
         "Trap", "Multiple Traps", "Cluster Traps", "Advanced Traps", "Swift Assembly",
-        "Minion Damage", "Minion Life", "Minion Speed", "Feeding Frenzy", "Meat Shield",
-        "Elemental Army", "Predator", "Summon Phantasm", "Lifetap", "Enhance", "Enlighten",
+        "Minion Life", "Meat Shield", "Summon Phantasm",
+        "Lifetap", "Enhance", "Enlighten",
         "Increased Duration", "Less Duration", "Pinpoint", "Sacred Wisps", "Chance to Flee"
     };
 
@@ -742,6 +742,7 @@ public sealed class SlotOptimizerEngine
                 scalingAxis: activeSeed?.ScalingAxis ?? "");
             domainForSkill = features.BuildSkillDomain(profile, gearTier: spec.GearTier, context: baseCtx);
             AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(domainForSkill, profile, AlgebraicCategory);
+            AlgebraicSolverAdapter.ApplyConstraintLagrangianPullbackToDomain(domainForSkill, profile, AlgebraicCategory, settings.Constraints);
             candidateUniques = (settings.HasImportedCharacter && settings.ImportedKeepGearOnly)
                 ? new List<UniqueItemInfo>() // "Keep My Gear" mode: optimize skills + links only on their current character!
                 : GatherCandidateUniquesForSkill(skill, domainForSkill, weaponCat, useTwoHand, uniquesBySlot, maxBudget, topPerSlot: 24)
@@ -774,11 +775,13 @@ public sealed class SlotOptimizerEngine
                         PreferredAscendancy: activeSeed.PreferredAscendancy,
                         GearTier: spec.GearTier,
                         StrictAscendancy: !string.IsNullOrWhiteSpace(activeSeed.PreferredAscendancy),
-                        ForbidShieldKeystones: !baselineUsesShield)
+                        ForbidShieldKeystones: !baselineUsesShield,
+                        Constraints: settings.Constraints)
                     : new TreeSolveDirective(
                         PreferShieldBlock: baselineUsesShield && settings.BuildEhp,
                         GearTier: spec.GearTier,
-                        ForbidShieldKeystones: !baselineUsesShield);
+                        ForbidShieldKeystones: !baselineUsesShield,
+                        Constraints: settings.Constraints);
 
                 var solvedRes = treeSolver.SolveBestTreeForSkill(
                     profile,
@@ -894,7 +897,7 @@ public sealed class SlotOptimizerEngine
                     buildAccuracy: settings.BuildAccuracy,
                     buildClear: settings.BuildClear,
                     buildEhp: settings.BuildEhp,
-                    directive: basin.TreeDirective with { ForbidShieldKeystones = !baselineUsesShield },
+                    directive: basin.TreeDirective with { ForbidShieldKeystones = !baselineUsesShield, Constraints = settings.Constraints },
                     prepared: treeCtx);
 
                 if (string.Equals(bTreeRes.TreeSpec.TreeHash, solvedTreeSpec?.TreeHash, StringComparison.Ordinal))
@@ -902,6 +905,7 @@ public sealed class SlotOptimizerEngine
 
                 var bDomain = features.BuildSkillDomain(profile, basin.StatProfile, basin.Conditions, gearTier: spec.GearTier);
                 AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(bDomain, profile, AlgebraicCategory);
+                AlgebraicSolverAdapter.ApplyConstraintLagrangianPullbackToDomain(bDomain, profile, AlgebraicCategory, settings.Constraints);
                 var bSeedDict = new Dictionary<string, UniqueItemInfo>(StringComparer.OrdinalIgnoreCase);
                 if (basin.SeedConsumerUniques.Count > 0)
                 {
@@ -1249,22 +1253,37 @@ public sealed class SlotOptimizerEngine
                 {
                     try
                     {
-                        var sensReq = new PoBEvalRequest
+                        var eqNamesSens = winner.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.Name);
+                        string sensKey = EvalCacheRepository.ComputeEvalKey(
+                            EvalCacheRepository.ComputeBaselineHash(pobVersion, targetBaseline),
+                            skill.Name, winner.SupportNames, eqNamesSens, emWepClass, winner.MainSkillSlot,
+                            null, solvedTreeSpec?.TreeHash, useTwoHand: emUse2H, offhandMode: emOffhand);
+
+                        if (_cache is not null && _cache.TryGetSensitivity(sensKey, out var cachedJac) && cachedJac is not null)
                         {
-                            SkillGemName = skill.Name,
-                            GrantedByUniqueName = skill.GrantedByUniqueName,
-                            GrantedSkillId = skill.GrantedSkillId,
-                            GrantedSkillLevel = skill.GrantedSkillLevel,
-                            SupportGemNames = winner.SupportNames,
-                            MainSkillSlot = winner.MainSkillSlot,
-                            EquippedUniqueRawBySlot = winner.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
-                            WeaponBaseCategory = emWepClass,
-                            UseTwoHandBaseline = emUse2H,
-                            OffhandMode = emOffhand,
-                            SolvedTree = solvedTreeSpec,
-                            Baseline = targetBaseline
-                        };
-                        emLiveJacobian = await _pob.CalcSensitivityAsync(sensReq, useCurrentBuild: false, ct);
+                            emLiveJacobian = cachedJac;
+                        }
+                        else
+                        {
+                            var sensReq = new PoBEvalRequest
+                            {
+                                SkillGemName = skill.Name,
+                                GrantedByUniqueName = skill.GrantedByUniqueName,
+                                GrantedSkillId = skill.GrantedSkillId,
+                                GrantedSkillLevel = skill.GrantedSkillLevel,
+                                SupportGemNames = winner.SupportNames,
+                                MainSkillSlot = winner.MainSkillSlot,
+                                EquippedUniqueRawBySlot = winner.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
+                                WeaponBaseCategory = emWepClass,
+                                UseTwoHandBaseline = emUse2H,
+                                OffhandMode = emOffhand,
+                                SolvedTree = solvedTreeSpec,
+                                Baseline = targetBaseline
+                            };
+                            emLiveJacobian = await _pob.CalcSensitivityAsync(sensReq, useCurrentBuild: false, ct);
+                            if (emLiveJacobian is { Success: true })
+                                _cache?.PutSensitivity(sensKey, emLiveJacobian);
+                        }
                     }
                     catch
                     {
@@ -1273,6 +1292,7 @@ public sealed class SlotOptimizerEngine
                 }
 
                 AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(emDomain, profile, AlgebraicCategory, emLiveJacobian);
+                AlgebraicSolverAdapter.ApplyConstraintLagrangianPullbackToDomain(emDomain, profile, AlgebraicCategory, settings.Constraints);
 
                 // If the live 1-step tangent revealed an item-induced resource->DPS coupling not present at baseline,
                 // widen the EM unique pool once using the pullback-enriched domain so resource-stacking uniques can compete.
@@ -2990,6 +3010,16 @@ public sealed class SlotOptimizerEngine
                 IsFeasible = isFeasible,
                 FeasibilityWarnings = warningsText,
                 MinEleRes = Math.Min(winEval.FireResist, Math.Min(winEval.ColdResist, winEval.LightningResist)),
+                ChaosResist = winEval.ChaosResist,
+                SpellSuppressChance = winEval.SpellSuppressChance,
+                FreezeAvoidChance = winEval.FreezeAvoidChance,
+                ShockAvoidChance = winEval.ShockAvoidChance,
+                IgniteAvoidChance = winEval.IgniteAvoidChance,
+                StunAvoidChance = winEval.StunAvoidChance,
+                CorruptedBloodImmune = winEval.CorruptedBloodImmune,
+                BleedAvoidChance = winEval.BleedAvoidChance,
+                PoisonAvoidChance = winEval.PoisonAvoidChance,
+                IsMinionBuild = skill.IsMinion,
                 CritChance = winEval.CritChance,
                 CritMultiplier = winEval.CritMultiplier,
                 Speed = winEval.Speed,
@@ -3815,21 +3845,30 @@ public sealed class SlotOptimizerEngine
             realismMult *= blockCadence;
         }
 
-        return ev.CombinedDps * sustainFactor * ehpRecTax * slotTax * resTax * maxHitTax * glassTax * lifeTax * realismMult;
+        double constraintMult = settings.Constraints.ComputeFeasibilityMultiplier(ev);
+        return ev.CombinedDps * sustainFactor * ehpRecTax * slotTax * resTax * maxHitTax * glassTax * lifeTax * realismMult * constraintMult;
     }
 
     /// <summary>
     /// Computes the 2D Pareto frontier for the active chart axis mode, prioritizing Feasible builds
-    /// with at least 25k Adjusted DPS.
+    /// with at least 25k Adjusted DPS (and strictly respecting active user BuildConstraints when provided).
     /// </summary>
-    public static void MarkParetoFrontier(List<EvaluatedBuild> builds, FrontierAxisMode mode = FrontierAxisMode.AllRounder)
+    public static void MarkParetoFrontier(
+        List<EvaluatedBuild> builds,
+        FrontierAxisMode mode = FrontierAxisMode.AllRounder,
+        BuildConstraints? constraints = null)
     {
         foreach (var b in builds) b.IsParetoOptimal = false;
         if (builds.Count == 0) return;
 
-        var eligible = builds.Where(b => b.IsFeasible && b.EffectiveDps >= 25_000).ToList();
-        if (eligible.Count == 0) eligible = builds.Where(b => b.EffectiveDps >= 25_000).ToList();
-        if (eligible.Count == 0) eligible = builds;
+        var pool = (constraints is { HasAny: true })
+            ? builds.Where(constraints.Matches).ToList()
+            : builds;
+        if (pool.Count == 0) return;
+
+        var eligible = pool.Where(b => b.IsFeasible && b.EffectiveDps >= 25_000).ToList();
+        if (eligible.Count == 0) eligible = pool.Where(b => b.EffectiveDps >= 25_000).ToList();
+        if (eligible.Count == 0) eligible = pool;
 
         if (mode == FrontierAxisMode.AllRounder)
         {
@@ -3938,7 +3977,9 @@ public sealed class SlotOptimizerEngine
             return ArchetypeDiscoveryEngine.SelectSkillsForSeed(catalog, seed, settings.MaxSkillsToEvaluate);
         }
 
-        IEnumerable<ActiveSkillInfo> q = catalog.ActiveSkills.Where(s => !s.IsMinion);
+        IEnumerable<ActiveSkillInfo> q = settings.IncludeMinionSkills
+            ? catalog.ActiveSkills
+            : catalog.ActiveSkills.Where(s => !s.IsMinion);
 
         if (!string.IsNullOrWhiteSpace(settings.SkillFilter))
         {

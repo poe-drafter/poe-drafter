@@ -22,6 +22,7 @@ public sealed class EvalCacheRepository
     private readonly ConcurrentDictionary<string, PoBWorkerPool.BatchSupportScreenResponse> _supportMem = new();
     private readonly ConcurrentDictionary<string, PoBWorkerPool.BatchUniqueScreenResponse> _uniqueMem = new();
     private readonly ConcurrentDictionary<string, SkillBaseProfile> _profileMem = new();
+    private readonly ConcurrentDictionary<string, Algebra.SensitivityJacobian> _sensMem = new();
     private readonly ConcurrentQueue<(string Table, string Key, string Json)> _pendingWrites = new();
     private readonly object _writeLock = new();
 
@@ -156,7 +157,7 @@ public sealed class EvalCacheRepository
     /// telemetry fields change. Normal solver/UI upgrades preserve valid pure-PoB eval_cache hits
     /// while clearing solver-derived last_run_cache + surrogate_residuals!
     /// </summary>
-    public const string PhysicsSchemaVersion = "phys_v034";
+    public const string PhysicsSchemaVersion = "phys_v038";
 
     /// <summary>
     /// Smart upgrade cache management whenever a new PoE Drafter version launches:
@@ -243,6 +244,7 @@ public sealed class EvalCacheRepository
         _supportMem.Clear();
         _uniqueMem.Clear();
         _profileMem.Clear();
+        _sensMem.Clear();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = "DELETE FROM eval_cache; DELETE FROM support_screen_cache; DELETE FROM unique_screen_cache; DELETE FROM skill_profile_cache; DELETE FROM last_run_cache; DELETE FROM surrogate_residuals;";
         cmd.ExecuteNonQuery();
@@ -318,7 +320,7 @@ public sealed class EvalCacheRepository
             conn.Open();
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT payload_json FROM catalog_cache WHERE cache_key = $k";
-            cmd.Parameters.AddWithValue("$k", "alg_v2|" + cacheKey);
+            cmd.Parameters.AddWithValue("$k", "alg_v3|" + cacheKey);
             var raw = cmd.ExecuteScalar() as string;
             if (string.IsNullOrWhiteSpace(raw)) return null;
             var u = JsonSerializer.Deserialize<Algebra.AlgebraicUniverse>(raw);
@@ -342,7 +344,7 @@ public sealed class EvalCacheRepository
                 conn.Open();
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "INSERT OR REPLACE INTO catalog_cache (cache_key, payload_json, updated_utc) VALUES ($k, $j, $t)";
-                cmd.Parameters.AddWithValue("$k", "alg_v2|" + cacheKey);
+                cmd.Parameters.AddWithValue("$k", "alg_v3|" + cacheKey);
                 cmd.Parameters.AddWithValue("$j", json);
                 cmd.Parameters.AddWithValue("$t", DateTime.UtcNow.ToString("O"));
                 cmd.ExecuteNonQuery();
@@ -551,7 +553,7 @@ public sealed class EvalCacheRepository
     }
 
     public static string ComputeSkillProfileKey(string baselineHash, string skill, string weaponCat, bool exclAwak, bool exclExcep, bool useTwoHand = false, string offhandMode = "")
-        => Sha256Short($"P2|{baselineHash}|{skill}|{weaponCat}|{(useTwoHand ? "2H" : (string.IsNullOrEmpty(offhandMode) ? "1H" : $"1H:{offhandMode}"))}|{exclAwak}|{exclExcep}");
+        => Sha256Short($"P3|{baselineHash}|{skill}|{weaponCat}|{(useTwoHand ? "2H" : (string.IsNullOrEmpty(offhandMode) ? "1H" : $"1H:{offhandMode}"))}|{exclAwak}|{exclExcep}");
 
     public bool TryGetSkillProfile(string key, out SkillBaseProfile? result)
     {
@@ -570,6 +572,38 @@ public sealed class EvalCacheRepository
     {
         _profileMem[key] = profile;
         _pendingWrites.Enqueue(("skill_profile_cache", key, JsonSerializer.Serialize(profile)));
+    }
+
+    public bool TryGetSensitivity(string key, out Algebra.SensitivityJacobian? result)
+    {
+        string sk = "SENS|" + key;
+        if (_sensMem.TryGetValue(sk, out var cached))
+        {
+            Interlocked.Increment(ref _hits);
+            result = cached;
+            return true;
+        }
+        string? json = ReadRaw("eval_cache", sk);
+        if (json is not null)
+        {
+            var obj = JsonSerializer.Deserialize<Algebra.SensitivityJacobian>(json);
+            if (obj is { Success: true })
+            {
+                _sensMem[sk] = obj;
+                Interlocked.Increment(ref _hits);
+                result = obj;
+                return true;
+            }
+        }
+        result = null;
+        return false;
+    }
+
+    public void PutSensitivity(string key, Algebra.SensitivityJacobian jac)
+    {
+        string sk = "SENS|" + key;
+        _sensMem[sk] = jac;
+        _pendingWrites.Enqueue(("eval_cache", sk, JsonSerializer.Serialize(jac)));
     }
 
     private const string PosteriorSchemaTag = "did_v2";

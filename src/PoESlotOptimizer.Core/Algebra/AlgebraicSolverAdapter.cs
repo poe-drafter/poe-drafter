@@ -524,6 +524,8 @@ public static class AlgebraicSolverAdapter
     {
         if (category is null) return 0;
 
+        int minionUpdated = profile.IsMinion ? ApplyMinionFiberPullbackToDomain(domain, profile, category) : 0;
+
         static float MergeElasticity(float baselineElast, double liveIncGrad, double incRef, double liveBaseGrad, double baseRef)
         {
             double fromLive = 0.0;
@@ -677,6 +679,287 @@ public static class AlgebraicSolverAdapter
             domain.UniqueFeatures.TryGetValue(ent.Name, out var fVec);
             fVec.LogMoreHitGeneric += dLogDps;
             if (profile.IsDoT) fVec.LogMoreAilmentGeneric += dLogDps;
+            domain.UniqueFeatures[ent.Name] = fVec;
+            updated++;
+        }
+
+        return updated + minionUpdated;
+    }
+
+    /// <summary>
+    /// Two-actor fiber bundle projection (M_player x M_minion -> log DPS) for minion skills:
+    /// projects actor-tagged "Minion:*" atoms and active-minion-limit atoms from lossless PoB IR
+    /// onto UniqueItems and SupportGems in a skill's ModFeatureDomain with ZERO hardcoded entity names.
+    /// </summary>
+    public static int ApplyMinionFiberPullbackToDomain(
+        ModFeatureDomain domain,
+        SkillBaseProfile profile,
+        StatCouplingCategory category)
+    {
+        float eDmg = MathF.Max(0.45f, profile.GetStatDpsElasticity("MinionDamage"));
+        float eSpd = MathF.Max(0.40f, profile.GetStatDpsElasticity("MinionSpeed"));
+        float eLife = MathF.Max(0f, profile.GetStatDpsElasticity("MinionLife"));
+        var universe = category.Universe;
+        int updated = 0;
+
+        float ScoreMinionAtoms(AlgebraicEntity ent)
+        {
+            float incDmg = 0f, moreDmg = 0f, incSpd = 0f, moreSpd = 0f;
+            float incCrit = 0f, critMulti = 0f, incLife = 0f, flatDmg = 0f, extraMinions = 0f;
+            foreach (var atom in ent.Atoms)
+            {
+                if (atom.Coupling != CouplingKind.None) continue;
+                string stat = universe.GetStatName(atom.StatId);
+                if (stat.StartsWith("Minion:", StringComparison.OrdinalIgnoreCase))
+                {
+                    string sub = stat[7..];
+                    if (sub.Equals("Damage", StringComparison.OrdinalIgnoreCase)
+                        || sub.Equals("PhysicalDamage", StringComparison.OrdinalIgnoreCase)
+                        || sub.Equals("ElementalDamage", StringComparison.OrdinalIgnoreCase)
+                        || sub.Equals("FireDamage", StringComparison.OrdinalIgnoreCase)
+                        || sub.Equals("ColdDamage", StringComparison.OrdinalIgnoreCase)
+                        || sub.Equals("LightningDamage", StringComparison.OrdinalIgnoreCase)
+                        || sub.Equals("ChaosDamage", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (atom.Op == ModOp.Inc) incDmg += atom.Value;
+                        else if (atom.Op == ModOp.More) moreDmg += atom.Value;
+                    }
+                    else if (sub.Equals("Speed", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (atom.Op == ModOp.Inc) incSpd += atom.Value;
+                        else if (atom.Op == ModOp.More) moreSpd += atom.Value;
+                    }
+                    else if (sub.Equals("CritChance", StringComparison.OrdinalIgnoreCase) && atom.Op == ModOp.Inc)
+                        incCrit += atom.Value;
+                    else if (sub.Equals("CritMultiplier", StringComparison.OrdinalIgnoreCase) && atom.Op == ModOp.Base)
+                        critMulti += atom.Value;
+                    else if (sub.Equals("Life", StringComparison.OrdinalIgnoreCase) && atom.Op == ModOp.Inc)
+                        incLife += atom.Value;
+                    else if ((sub.EndsWith("Min", StringComparison.OrdinalIgnoreCase) || sub.EndsWith("Max", StringComparison.OrdinalIgnoreCase))
+                        && atom.Op == ModOp.Base && atom.Value > 0f)
+                        flatDmg += atom.Value * 0.5f;
+                }
+                else if (stat.StartsWith("Active", StringComparison.OrdinalIgnoreCase)
+                    && stat.EndsWith("Limit", StringComparison.OrdinalIgnoreCase)
+                    && !stat.Contains("Totem", StringComparison.OrdinalIgnoreCase)
+                    && !stat.Contains("Brand", StringComparison.OrdinalIgnoreCase)
+                    && !stat.Contains("Trap", StringComparison.OrdinalIgnoreCase)
+                    && !stat.Contains("Mine", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (atom.Op == ModOp.Base)
+                        extraMinions += atom.Value;
+                    else if (atom.Op == ModOp.More)
+                        moreDmg += atom.Value; // % more/less ActiveMinionLimit scales total minion DPS multiplicatively!
+                    else if (atom.Op == ModOp.Inc)
+                        moreDmg += atom.Value * 0.7f;
+                }
+            }
+
+            float dLog = 0f;
+            if (MathF.Abs(incDmg) > 0.5f) dLog += eDmg * MathF.Log(Math.Clamp(1f + incDmg / 280f, 0.25f, 3.0f));
+            if (MathF.Abs(moreDmg) > 0.5f) dLog += MathF.Log(Math.Clamp(1f + moreDmg / 100f, 0.20f, 3.0f));
+            if (MathF.Abs(incSpd) > 0.5f) dLog += eSpd * MathF.Log(Math.Clamp(1f + incSpd / 160f, 0.30f, 2.5f));
+            if (MathF.Abs(moreSpd) > 0.5f) dLog += MathF.Log(Math.Clamp(1f + moreSpd / 100f, 0.30f, 2.5f));
+            if (incCrit > 1f) dLog += 0.08f * MathF.Min(1.5f, incCrit / 100f);
+            if (critMulti > 1f) dLog += 0.12f * MathF.Min(1.5f, critMulti / 40f);
+            if (eLife > 0.08f && MathF.Abs(incLife) > 0.5f)
+                dLog += eLife * MathF.Log(Math.Clamp(1f + incLife / 240f, 0.30f, 2.5f));
+            if (flatDmg > 1f) dLog += 0.15f * MathF.Log(1f + flatDmg / 180f);
+            if (extraMinions > 0.5f) dLog += MathF.Log(1f + MathF.Min(4f, extraMinions) / 6f);
+            return Math.Clamp(dLog, -1.0f, 1.25f);
+        }
+
+        foreach (var ent in universe.GetEntitiesByKind("UniqueItem"))
+        {
+            if (string.IsNullOrEmpty(ent.Name) || ent.Atoms.Count == 0) continue;
+            float dLog = ScoreMinionAtoms(ent);
+            if (MathF.Abs(dLog) < 0.015f) continue;
+
+            domain.UniqueGlobalFeatures.TryGetValue(ent.Name, out var gVec);
+            gVec.LogMoreHitGeneric += dLog;
+            if (profile.IsDoT) gVec.LogMoreAilmentGeneric += dLog;
+            domain.UniqueGlobalFeatures[ent.Name] = gVec;
+
+            domain.UniqueFeatures.TryGetValue(ent.Name, out var fVec);
+            fVec.LogMoreHitGeneric += dLog;
+            if (profile.IsDoT) fVec.LogMoreAilmentGeneric += dLog;
+            domain.UniqueFeatures[ent.Name] = fVec;
+            updated++;
+        }
+
+        foreach (var ent in universe.GetEntitiesByKind("SupportGem"))
+        {
+            if (string.IsNullOrEmpty(ent.Name) || ent.Atoms.Count == 0) continue;
+            float dLog = ScoreMinionAtoms(ent);
+            if (MathF.Abs(dLog) < 0.015f) continue;
+
+            domain.SupportFeatures.TryGetValue(ent.Name, out var sVec);
+            sVec.LogMoreHitGeneric += dLog;
+            if (profile.IsDoT) sVec.LogMoreAilmentGeneric += dLog;
+            domain.SupportFeatures[ent.Name] = sVec;
+            updated++;
+        }
+
+        return updated;
+    }
+
+    /// <summary>
+    /// Computes per-node minion fiber log-DPS weights for PassiveNode and AscendancyNode entities
+    /// directly from PoB's exported AlgebraicUniverse (ZERO hardcoded passive/ascendancy names).
+    /// </summary>
+    public static Dictionary<int, float> BuildMinionPassiveLogDpsMap(
+        StatCouplingCategory? category,
+        SkillBaseProfile profile)
+    {
+        var map = new Dictionary<int, float>();
+        if (category is null || !profile.IsMinion) return map;
+
+        float eDmg = MathF.Max(0.55f, profile.GetStatDpsElasticity("MinionDamage"));
+        float eSpd = MathF.Max(0.45f, profile.GetStatDpsElasticity("MinionSpeed"));
+        float eLife = MathF.Max(0f, profile.GetStatDpsElasticity("MinionLife"));
+        var universe = category.Universe;
+
+        foreach (var kind in new[] { "PassiveNode", "AscendancyNode", "Keystone" })
+        {
+            foreach (var ent in universe.GetEntitiesByKind(kind))
+            {
+                if (ent.NodeId <= 0 || ent.Atoms.Count == 0) continue;
+                float dLog = 0f;
+                foreach (var atom in ent.Atoms)
+                {
+                    if (atom.Coupling != CouplingKind.None) continue;
+                    string stat = universe.GetStatName(atom.StatId);
+                    if (stat.StartsWith("Minion:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string sub = stat[7..];
+                        if (sub.Contains("Damage", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (atom.Op == ModOp.Inc) dLog += eDmg * (atom.Value / 280f);
+                            else if (atom.Op == ModOp.More) dLog += atom.Value / 100f;
+                        }
+                        else if (sub.Equals("Speed", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (atom.Op == ModOp.Inc) dLog += eSpd * (atom.Value / 160f);
+                            else if (atom.Op == ModOp.More) dLog += atom.Value / 100f;
+                        }
+                        else if (sub.Equals("CritChance", StringComparison.OrdinalIgnoreCase) && atom.Op == ModOp.Inc)
+                            dLog += 0.05f * (atom.Value / 100f);
+                        else if (sub.Equals("CritMultiplier", StringComparison.OrdinalIgnoreCase) && atom.Op == ModOp.Base)
+                            dLog += 0.08f * (atom.Value / 40f);
+                        else if (eLife > 0.08f && sub.Equals("Life", StringComparison.OrdinalIgnoreCase) && atom.Op == ModOp.Inc)
+                            dLog += eLife * (atom.Value / 240f);
+                    }
+                    else if (atom.Op == ModOp.Base && atom.Value > 0f
+                        && stat.StartsWith("Active", StringComparison.OrdinalIgnoreCase)
+                        && stat.EndsWith("Limit", StringComparison.OrdinalIgnoreCase)
+                        && !stat.Contains("Totem", StringComparison.OrdinalIgnoreCase)
+                        && !stat.Contains("Brand", StringComparison.OrdinalIgnoreCase)
+                        && !stat.Contains("Trap", StringComparison.OrdinalIgnoreCase)
+                        && !stat.Contains("Mine", StringComparison.OrdinalIgnoreCase))
+                    {
+                        dLog += 0.14f * MathF.Min(2f, atom.Value);
+                    }
+                }
+                if (MathF.Abs(dLog) > 1e-4f)
+                    map[ent.NodeId] = Math.Clamp(dLog, -0.35f, 0.45f);
+            }
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// Augmented Lagrangian dual pullback for user-selected build constraints (e.g., elemental ailment
+    /// immunity, stun immunity, corrupted blood immunity, bleed/poison immunity, suppression cap).
+    /// Scans lossless PoB ModAtoms on every UniqueItem and pulls constraint-satisfaction dual value
+    /// directly into the domain's log-multiplier channels so constraint-solving uniques surface
+    /// automatically with ZERO hardcoded item or skill names.
+    /// </summary>
+    public static int ApplyConstraintLagrangianPullbackToDomain(
+        ModFeatureDomain domain,
+        SkillBaseProfile profile,
+        StatCouplingCategory? category,
+        BuildConstraints? constraints)
+    {
+        if (category is null || constraints is null || !constraints.ApplyToNextDraft) return 0;
+        if (!constraints.HasAnyImmunityConstraint && !constraints.RequireSpellSuppressCap) return 0;
+
+        var universe = category.Universe;
+        int updated = 0;
+
+        foreach (var ent in universe.GetEntitiesByKind("UniqueItem"))
+        {
+            if (string.IsNullOrEmpty(ent.Name) || ent.Atoms.Count == 0) continue;
+
+            float dualBonus = 0f;
+            foreach (var atom in ent.Atoms)
+            {
+                if (atom.Coupling != CouplingKind.None || atom.Value <= 0f) continue;
+                string stat = universe.GetStatName(atom.StatId);
+                if (stat.Length == 0) continue;
+
+                // Elemental ailment immunities & avoidance
+                if (constraints.HasAnyEleAilmentConstraint)
+                {
+                    if (atom.Op == ModOp.Flag && (stat.Equals("ElementalAilmentImmune", StringComparison.OrdinalIgnoreCase)
+                        || (constraints.RequireFreezeImmune && stat.Equals("FreezeImmune", StringComparison.OrdinalIgnoreCase))
+                        || (constraints.RequireShockImmune && stat.Equals("ShockImmune", StringComparison.OrdinalIgnoreCase))
+                        || (constraints.RequireIgniteImmune && stat.Equals("IgniteImmune", StringComparison.OrdinalIgnoreCase))))
+                        dualBonus += 0.36f;
+                    else if (stat.Equals("AvoidElementalAilments", StringComparison.OrdinalIgnoreCase)
+                        || stat.Equals("AvoidAilments", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.30f * MathF.Min(1f, atom.Value / 100f);
+                    else if ((constraints.RequireFreezeImmune && stat.Equals("AvoidFreeze", StringComparison.OrdinalIgnoreCase))
+                        || (constraints.RequireShockImmune && stat.Equals("AvoidShock", StringComparison.OrdinalIgnoreCase))
+                        || (constraints.RequireIgniteImmune && stat.Equals("AvoidIgnite", StringComparison.OrdinalIgnoreCase)))
+                        dualBonus += 0.22f * MathF.Min(1f, atom.Value / 100f);
+                }
+
+                // Stun immunity & avoidance
+                if (constraints.RequireStunImmune)
+                {
+                    if (atom.Op == ModOp.Flag && stat.Equals("CannotBeStunned", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.36f;
+                    else if (stat.Equals("AvoidStun", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.28f * MathF.Min(1f, atom.Value / 100f);
+                }
+
+                // Corrupted Blood, Bleed, Poison immunity
+                if (constraints.RequireCorruptedBloodImmune && atom.Op == ModOp.Flag
+                    && stat.Equals("CorruptedBloodImmune", StringComparison.OrdinalIgnoreCase))
+                    dualBonus += 0.32f;
+
+                if (constraints.RequireBleedImmune)
+                {
+                    if (atom.Op == ModOp.Flag && stat.Equals("BleedImmune", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.28f;
+                    else if (stat.Equals("AvoidBleed", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.22f * MathF.Min(1f, atom.Value / 100f);
+                }
+
+                if (constraints.RequirePoisonImmune)
+                {
+                    if (atom.Op == ModOp.Flag && stat.Equals("PoisonImmune", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.28f;
+                    else if (stat.Equals("AvoidPoison", StringComparison.OrdinalIgnoreCase))
+                        dualBonus += 0.22f * MathF.Min(1f, atom.Value / 100f);
+                }
+
+                if (constraints.RequireSpellSuppressCap
+                    && stat.Equals("SpellSuppressionChance", StringComparison.OrdinalIgnoreCase))
+                    dualBonus += 0.18f * MathF.Min(1f, atom.Value / 50f);
+            }
+
+            if (dualBonus < 0.02f) continue;
+            dualBonus = Math.Clamp(dualBonus, 0f, 0.70f);
+
+            domain.UniqueGlobalFeatures.TryGetValue(ent.Name, out var gVec);
+            gVec.LogMoreHitGeneric += dualBonus;
+            if (profile.IsDoT) gVec.LogMoreAilmentGeneric += dualBonus;
+            domain.UniqueGlobalFeatures[ent.Name] = gVec;
+
+            domain.UniqueFeatures.TryGetValue(ent.Name, out var fVec);
+            fVec.LogMoreHitGeneric += dualBonus;
+            if (profile.IsDoT) fVec.LogMoreAilmentGeneric += dualBonus;
             domain.UniqueFeatures[ent.Name] = fVec;
             updated++;
         }

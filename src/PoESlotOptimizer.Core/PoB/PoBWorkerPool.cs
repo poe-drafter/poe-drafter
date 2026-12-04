@@ -522,7 +522,20 @@ public sealed class PoBWorkerPool : IDisposable
             StrikeTargets = GetDouble(root, "StrikeTargets"),
             SkillCooldown = GetDouble(root, "SkillCooldown"),
             TriggerRate = GetDouble(root, "TriggerRate"),
-            GuardUptimePct = GetDouble(root, "GuardUptimePct")
+            GuardUptimePct = GetDouble(root, "GuardUptimePct"),
+            ActiveTotemLimit = GetDouble(root, "ActiveTotemLimit"),
+            ActiveTrapLimit = GetDouble(root, "ActiveTrapLimit"),
+            ActiveMineLimit = GetDouble(root, "ActiveMineLimit"),
+            ActiveMinionLimit = GetDouble(root, "ActiveMinionLimit"),
+            MinionCombinedDps = GetDouble(root, "MinionCombinedDps"),
+            FreezeAvoidChance = GetDouble(root, "FreezeAvoidChance"),
+            ShockAvoidChance = GetDouble(root, "ShockAvoidChance"),
+            IgniteAvoidChance = GetDouble(root, "IgniteAvoidChance"),
+            ChillAvoidChance = GetDouble(root, "ChillAvoidChance"),
+            StunAvoidChance = GetDouble(root, "StunAvoidChance"),
+            CorruptedBloodImmune = root.TryGetProperty("CorruptedBloodImmune", out var cb) && cb.ValueKind == JsonValueKind.True,
+            BleedAvoidChance = GetDouble(root, "BleedAvoidChance"),
+            PoisonAvoidChance = GetDouble(root, "PoisonAvoidChance")
         };
 
         if (root.TryGetProperty("AuraGemLevels", out var agl) && agl.ValueKind == JsonValueKind.Object)
@@ -1140,6 +1153,7 @@ public sealed class PoBWorkerPool : IDisposable
             IsProjectile = root.TryGetProperty("IsProjectile", out var ip) && ip.GetBoolean(),
             IsArea = root.TryGetProperty("IsArea", out var iar) && iar.GetBoolean(),
             IsDoT = root.TryGetProperty("IsDoT", out var idot) && idot.GetBoolean(),
+            IsMinion = root.TryGetProperty("IsMinion", out var imin) && imin.GetBoolean(),
             IsRetaliation = root.TryGetProperty("IsRetaliation", out var iret) && iret.GetBoolean(),
             GrantedByUniqueName = root.TryGetProperty("GrantedByUniqueName", out var gbu) ? gbu.GetString() ?? "" : grantedByUniqueName,
             GrantedSkillId = root.TryGetProperty("GrantedSkillId", out var gsid) ? gsid.GetString() ?? "" : grantedSkillId,

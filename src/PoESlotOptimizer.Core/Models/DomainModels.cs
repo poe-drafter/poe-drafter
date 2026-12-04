@@ -486,6 +486,21 @@ public sealed class PoBEvalResult
     public double SkillCooldown { get; set; }
     public double TriggerRate { get; set; }
     public double GuardUptimePct { get; set; }
+    // PoB Multi-Instance Limits & Minion Telemetry
+    public double ActiveTotemLimit { get; set; }
+    public double ActiveTrapLimit { get; set; }
+    public double ActiveMineLimit { get; set; }
+    public double ActiveMinionLimit { get; set; }
+    public double MinionCombinedDps { get; set; }
+    // PoB Immunity & Avoidance Telemetry (exact CalcDefence outputs)
+    public double FreezeAvoidChance { get; set; }
+    public double ShockAvoidChance { get; set; }
+    public double IgniteAvoidChance { get; set; }
+    public double ChillAvoidChance { get; set; }
+    public double StunAvoidChance { get; set; }
+    public bool CorruptedBloodImmune { get; set; }
+    public double BleedAvoidChance { get; set; }
+    public double PoisonAvoidChance { get; set; }
     public Dictionary<string, int> AuraGemLevels { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> ValidSupportNames { get; set; } = new();
     public List<SkillDpsEntry> SkillDpsBreakdown { get; set; } = new();
@@ -524,6 +539,102 @@ public sealed class SnapshotSummary
     public int TotalItems { get; set; }
 }
 
+public sealed class BuildConstraints
+{
+    public double? MinDps { get; set; }
+    public double? MinEhp { get; set; }
+    public double? MinPhysMaxHit { get; set; }
+    public double? MaxCostDivines { get; set; }
+    public bool RequireFreezeImmune { get; set; }
+    public bool RequireShockImmune { get; set; }
+    public bool RequireIgniteImmune { get; set; }
+    public bool RequireStunImmune { get; set; }
+    public bool RequireCorruptedBloodImmune { get; set; }
+    public bool RequireBleedImmune { get; set; }
+    public bool RequirePoisonImmune { get; set; }
+    public bool RequireSpellSuppressCap { get; set; }
+    public bool RequireCappedRes { get; set; }
+    public bool RequireChaosResPositive { get; set; }
+    public bool ApplyToNextDraft { get; set; } = true;
+
+    public bool RequireFullEleAilmentImmune =>
+        RequireFreezeImmune && RequireShockImmune && RequireIgniteImmune;
+
+    public bool HasAnyEleAilmentConstraint =>
+        RequireFreezeImmune || RequireShockImmune || RequireIgniteImmune;
+
+    public bool HasAnyImmunityConstraint =>
+        HasAnyEleAilmentConstraint || RequireStunImmune || RequireCorruptedBloodImmune
+        || RequireBleedImmune || RequirePoisonImmune;
+
+    public bool HasAny =>
+        MinDps.HasValue || MinEhp.HasValue || MinPhysMaxHit.HasValue || MaxCostDivines.HasValue
+        || HasAnyImmunityConstraint || RequireSpellSuppressCap || RequireCappedRes || RequireChaosResPositive;
+
+    public string Signature =>
+        $"{(RequireFreezeImmune ? 1 : 0)}{(RequireShockImmune ? 1 : 0)}{(RequireIgniteImmune ? 1 : 0)}{(RequireStunImmune ? 1 : 0)}{(RequireCorruptedBloodImmune ? 1 : 0)}{(RequireBleedImmune ? 1 : 0)}{(RequirePoisonImmune ? 1 : 0)}{(RequireSpellSuppressCap ? 1 : 0)}{(RequireCappedRes ? 1 : 0)}{(RequireChaosResPositive ? 1 : 0)}|{MinDps?.ToString("0") ?? ""}|{MinEhp?.ToString("0") ?? ""}|{MinPhysMaxHit?.ToString("0") ?? ""}";
+
+    public BuildConstraints Clone() => (BuildConstraints)MemberwiseClone();
+
+    public bool Matches(EvaluatedBuild b)
+    {
+        if (MinDps.HasValue && b.PoBDps < MinDps.Value) return false;
+        if (MinEhp.HasValue && b.EffectiveHealthPool < MinEhp.Value) return false;
+        if (MinPhysMaxHit.HasValue && b.PhysMaxHit < MinPhysMaxHit.Value) return false;
+        if (MaxCostDivines.HasValue && b.TotalCostDivines > MaxCostDivines.Value) return false;
+        if (RequireFreezeImmune && !b.IsFreezeImmune) return false;
+        if (RequireShockImmune && !b.IsShockImmune) return false;
+        if (RequireIgniteImmune && !b.IsIgniteImmune) return false;
+        if (RequireStunImmune && !b.IsStunImmune) return false;
+        if (RequireCorruptedBloodImmune && !b.CorruptedBloodImmune) return false;
+        if (RequireBleedImmune && !b.IsBleedImmune) return false;
+        if (RequirePoisonImmune && !b.IsPoisonImmune) return false;
+        if (RequireSpellSuppressCap && b.SpellSuppressChance < 99.5) return false;
+        if (RequireCappedRes && b.MinEleRes < 74.5) return false;
+        if (RequireChaosResPositive && b.ChaosResist < 0.0 && !(b.Life <= 1.5 && b.EnergyShield >= 500)) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Augmented Lagrangian feasibility multiplier in (0, 1] for PoB-verified builds:
+    /// returns 1.0 when all active constraints are satisfied, and smoothly penalizes residual
+    /// cap deficits d_c = max(0, tau_c - v_c) so feasible builds strictly dominate infeasible ones.
+    /// </summary>
+    public double ComputeFeasibilityMultiplier(PoBEvalResult ev)
+    {
+        if (!HasAny || !ApplyToNextDraft) return 1.0;
+        double mult = 1.0;
+        if (RequireFreezeImmune && ev.FreezeAvoidChance < 99.5)
+            mult *= Math.Clamp(0.28 + 0.50 * (ev.FreezeAvoidChance / 100.0), 0.28, 0.78);
+        if (RequireShockImmune && ev.ShockAvoidChance < 99.5)
+            mult *= Math.Clamp(0.28 + 0.50 * (ev.ShockAvoidChance / 100.0), 0.28, 0.78);
+        if (RequireIgniteImmune && ev.IgniteAvoidChance < 99.5)
+            mult *= Math.Clamp(0.28 + 0.50 * (ev.IgniteAvoidChance / 100.0), 0.28, 0.78);
+        if (RequireStunImmune && ev.StunAvoidChance < 99.5)
+            mult *= Math.Clamp(0.30 + 0.48 * (ev.StunAvoidChance / 100.0), 0.30, 0.78);
+        if (RequireCorruptedBloodImmune && !ev.CorruptedBloodImmune)
+            mult *= 0.45;
+        if (RequireBleedImmune && ev.BleedAvoidChance < 99.5)
+            mult *= Math.Clamp(0.35 + 0.45 * (ev.BleedAvoidChance / 100.0), 0.35, 0.80);
+        if (RequirePoisonImmune && ev.PoisonAvoidChance < 99.5)
+            mult *= Math.Clamp(0.35 + 0.45 * (ev.PoisonAvoidChance / 100.0), 0.35, 0.80);
+        if (RequireSpellSuppressCap && ev.SpellSuppressChance < 99.5)
+            mult *= Math.Clamp(0.35 + 0.50 * (ev.SpellSuppressChance / 100.0), 0.35, 0.85);
+        if (RequireCappedRes)
+        {
+            double minRes = Math.Min(ev.FireResist, Math.Min(ev.ColdResist, ev.LightningResist));
+            if (minRes < 74.5) mult *= Math.Clamp(0.40 + 0.45 * Math.Max(0, minRes / 75.0), 0.40, 0.85);
+        }
+        if (RequireChaosResPositive && ev.ChaosResist < 0.0 && !(ev.Life <= 1.5 && ev.EnergyShield >= 500))
+            mult *= 0.55;
+        if (MinPhysMaxHit.HasValue && ev.PhysMaxHit < MinPhysMaxHit.Value)
+            mult *= Math.Clamp(0.30 + 0.60 * (ev.PhysMaxHit / Math.Max(1.0, MinPhysMaxHit.Value)), 0.30, 0.90);
+        if (MinEhp.HasValue && ev.EffectiveHealthPool < MinEhp.Value)
+            mult *= Math.Clamp(0.30 + 0.60 * (ev.EffectiveHealthPool / Math.Max(1.0, MinEhp.Value)), 0.30, 0.90);
+        return mult;
+    }
+}
+
 public sealed class OptimizerSettings
 {
     public BaselineConfig Baseline { get; set; } = new();
@@ -557,6 +668,8 @@ public sealed class OptimizerSettings
     public bool ImportedKeepGearOnly { get; set; } = true;
     public string ImportedWeaponCategory { get; set; } = "None";
     public bool ImportedUseTwoHand { get; set; }
+    public bool IncludeMinionSkills { get; set; } = true;
+    public BuildConstraints Constraints { get; set; } = new();
 }
 
 public sealed class SlotChoice
@@ -646,6 +759,59 @@ public sealed class EvaluatedBuild
     public bool IsFeasible { get; set; } = true;
     public string FeasibilityWarnings { get; set; } = "";
     public double MinEleRes { get; set; }
+    public double ChaosResist { get; set; }
+    public double SpellSuppressChance { get; set; }
+    public double FreezeAvoidChance { get; set; }
+    public double ShockAvoidChance { get; set; }
+    public double IgniteAvoidChance { get; set; }
+    public double StunAvoidChance { get; set; }
+    public bool CorruptedBloodImmune { get; set; }
+    public double BleedAvoidChance { get; set; }
+    public double PoisonAvoidChance { get; set; }
+    public bool IsMinionBuild { get; set; }
+
+    public bool IsFreezeImmune => FreezeAvoidChance >= 99.5;
+    public bool IsShockImmune => ShockAvoidChance >= 99.5;
+    public bool IsIgniteImmune => IgniteAvoidChance >= 99.5;
+    public bool IsFullEleAilmentImmune => IsFreezeImmune && IsShockImmune && IsIgniteImmune;
+    public bool IsStunImmune => StunAvoidChance >= 99.5;
+    public bool IsBleedImmune => BleedAvoidChance >= 99.5;
+    public bool IsPoisonImmune => PoisonAvoidChance >= 99.5;
+
+    public string ImmunitiesCompact
+    {
+        get
+        {
+            var tags = new List<string>(4);
+            if (IsFullEleAilmentImmune) tags.Add("ELE");
+            else
+            {
+                if (IsFreezeImmune) tags.Add("FRZ");
+                if (IsShockImmune) tags.Add("SHK");
+                if (IsIgniteImmune) tags.Add("IGN");
+            }
+            if (IsStunImmune) tags.Add("STN");
+            if (CorruptedBloodImmune) tags.Add("CB");
+            if (IsBleedImmune && tags.Count < 4) tags.Add("BLD");
+            if (IsPoisonImmune && tags.Count < 4) tags.Add("PSN");
+            return tags.Count > 0 ? string.Join(" · ", tags) : "—";
+        }
+    }
+
+    public string ImmunitiesTooltip =>
+        $"Elemental Ailments: Freeze {FreezeAvoidChance:0}% · Shock {ShockAvoidChance:0}% · Ignite {IgniteAvoidChance:0}%"
+        + $"\nStun Avoid: {StunAvoidChance:0}%  |  Corrupted Blood: {(CorruptedBloodImmune ? "Immune ✓" : "No")}"
+        + $"\nBleed Avoid: {BleedAvoidChance:0}%  |  Poison Avoid: {PoisonAvoidChance:0}%"
+        + $"\nSpell Suppress: {SpellSuppressChance:0}%  |  Chaos Res: {(Life <= 1.5 && EnergyShield >= 500 ? "Immune (CI)" : $"{ChaosResist:0}%")}";
+
+    public int WarningCount =>
+        string.IsNullOrWhiteSpace(FeasibilityWarnings)
+            ? 0
+            : FeasibilityWarnings.Split('•', StringSplitOptions.RemoveEmptyEntries).Length;
+
+    public string HealthBadge =>
+        WarningCount == 0 ? "✓" : $"⚠ {WarningCount}";
+
     public double CritChance { get; set; }
     public double CritMultiplier { get; set; }
     public double Speed { get; set; }

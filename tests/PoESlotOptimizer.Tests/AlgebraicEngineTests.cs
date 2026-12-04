@@ -297,4 +297,109 @@ public sealed class AlgebraicEngineTests
         Assert.DoesNotContain("Ming's Heart", best.UniquesSummary, StringComparison.OrdinalIgnoreCase);
         Assert.True(best.Life >= 3000, $"Expected Life-stacked Blood Sacrament (>= 3000 Life), got {best.Life:N0}");
     }
+
+    [Fact]
+    public async Task LivePoB_Phase1To4_ImmunityConstraints_LittlesLawTotems_MinionFiber_AndConstrainedPareto()
+    {
+        using var pool = await PoBWorkerPool.CreateAsync(workerCount: 2);
+        var catalog = await pool.LoadCatalogAsync();
+        var universe = await pool.ExportAlgebraicUniverseAsync();
+
+        // Phase 3A: Verify AlgebraicUniverse unwraps MinionModifier atoms onto the "Minion:*" fiber
+        int minionDmgStatId = universe.FindStatId("Minion:Damage");
+        Assert.True(minionDmgStatId >= 0, "Expected 'Minion:Damage' stat interned in AlgebraicUniverse");
+        int entitiesWithMinionAtoms = universe.Entities.Count(e => e.Atoms.Any(a => a.StatId == minionDmgStatId));
+        _output.WriteLine($"[Minion Fiber IR] Entities with Minion:Damage atoms = {entitiesWithMinionAtoms}");
+        Assert.True(entitiesWithMinionAtoms >= 30, $"Expected >= 30 entities with Minion:Damage atoms, got {entitiesWithMinionAtoms}");
+
+        // Phase 3B: Verify Summon Raging Spirit SkillBaseProfile self-discovers IsMinion & MinionDamage elasticity
+        var baseline = new BaselineConfig { GearTier = 2 };
+        var srsProfile = await pool.GetSkillBaseProfileAsync("Summon Raging Spirit", "Wand", false, baseline, Array.Empty<string>(), false, false);
+        Assert.NotNull(srsProfile);
+        _output.WriteLine($"[SRS Minion Profile] IsMinion={srsProfile!.IsMinion} | BaseDPS={srsProfile.BaseCombinedDps:N0} | Elasticities: {string.Join(", ", srsProfile.StatDpsElasticities.Select(kv => $"{kv.Key}={kv.Value:F2}"))}");
+        Assert.True(srsProfile.IsMinion, "Expected Summon Raging Spirit to be identified as IsMinion=true");
+        Assert.True(srsProfile.BaseCombinedDps > 1000, $"Expected SRS BaseCombinedDps > 1000, got {srsProfile.BaseCombinedDps:N0}");
+        Assert.True(srsProfile.GetStatDpsElasticity("MinionDamage") > 0.25f, $"Expected SRS MinionDamage elasticity > 0.25, got {srsProfile.GetStatDpsElasticity("MinionDamage"):F2}");
+
+        var engine = new SlotOptimizerEngine(pool);
+
+        // Phase 3C: Draft Summon Raging Spirit end-to-end via the two-actor minion fiber!
+        var srsBuilds = await engine.RunOptimizationAsync(catalog, economy: null, new OptimizerSettings
+        {
+            SkillFilter = "Summon Raging Spirit",
+            IncludeMinionSkills = true,
+            UseMaxBudget = true,
+            MaxBudgetChaos = 2500.0,
+            RequireLivePrices = false,
+            HideScarceItems = false,
+            BuildEhp = true,
+            AutoSolvePassiveTree = true,
+            MaxUniqueSlots = 3
+        });
+        Assert.NotEmpty(srsBuilds);
+        var srsBest = srsBuilds.OrderByDescending(b => b.PoBDps).First();
+        _output.WriteLine($"[SRS Minion Draft] Asc={srsBest.SolvedTree?.AscendancyName} | PoBDps={srsBest.PoBDps:N0} | Life={srsBest.Life:N0} | Sups=[{srsBest.SupportsSummary}] | Uniques=[{srsBest.UniquesSummary}]");
+        Assert.True(srsBest.IsMinionBuild);
+        Assert.True(srsBest.PoBDps > 50_000, $"Expected SRS multi-minion PoB DPS > 50k, got {srsBest.PoBDps:N0}");
+
+        // Phase 1: Lagrangian Immunity Constraint Solver (Full Ele Ailment + Stun + Corrupted Blood)
+        var immuneConstraints = new BuildConstraints
+        {
+            RequireFreezeImmune = true,
+            RequireShockImmune = true,
+            RequireIgniteImmune = true,
+            RequireStunImmune = true,
+            RequireCorruptedBloodImmune = true,
+            ApplyToNextDraft = true
+        };
+        var constrainedBuilds = await engine.RunOptimizationAsync(catalog, economy: null, new OptimizerSettings
+        {
+            SkillFilter = "Arc",
+            UseMaxBudget = true,
+            MaxBudgetChaos = 2500.0,
+            RequireLivePrices = false,
+            HideScarceItems = false,
+            BuildEhp = true,
+            AutoSolvePassiveTree = true,
+            MaxUniqueSlots = 2,
+            Constraints = immuneConstraints
+        });
+        Assert.NotEmpty(constrainedBuilds);
+        var arcImmune = constrainedBuilds.OrderByDescending(b => b.EffectiveDps).First();
+        _output.WriteLine($"[Constrained Arc Draft] Asc={arcImmune.SolvedTree?.AscendancyName} | Auras=[{string.Join(", ", arcImmune.SolvedTree?.AuraGemNames ?? [])}] | Immunities='{arcImmune.ImmunitiesCompact}' | Frz={arcImmune.FreezeAvoidChance:0}% Shk={arcImmune.ShockAvoidChance:0}% Ign={arcImmune.IgniteAvoidChance:0}% Stn={arcImmune.StunAvoidChance:0}% CB={arcImmune.CorruptedBloodImmune}");
+        Assert.True(arcImmune.IsFullEleAilmentImmune, $"Expected Full Ele Ailment Immunity, got Frz={arcImmune.FreezeAvoidChance}, Shk={arcImmune.ShockAvoidChance}, Ign={arcImmune.IgniteAvoidChance}");
+        Assert.True(arcImmune.IsStunImmune, $"Expected Stun Immunity (100%), got {arcImmune.StunAvoidChance}%");
+        Assert.True(arcImmune.CorruptedBloodImmune, "Expected Corrupted Blood Immunity");
+        Assert.Contains("ELE", arcImmune.ImmunitiesCompact);
+        Assert.Contains("STN", arcImmune.ImmunitiesCompact);
+        Assert.Contains("CB", arcImmune.ImmunitiesCompact);
+
+        // Phase 2: Native Totem Little's Law ActiveTotemLimit (Shockwave Totem)
+        var totemBuilds = await engine.RunOptimizationAsync(catalog, economy: null, new OptimizerSettings
+        {
+            SkillFilter = "Shockwave Totem",
+            UseMaxBudget = true,
+            MaxBudgetChaos = 2500.0,
+            RequireLivePrices = false,
+            HideScarceItems = false,
+            BuildEhp = true,
+            AutoSolvePassiveTree = true,
+            MaxUniqueSlots = 2
+        });
+        Assert.NotEmpty(totemBuilds);
+        var swt = totemBuilds.OrderByDescending(b => b.PoBDps).First();
+        _output.WriteLine($"[Shockwave Totem Draft] Asc={swt.SolvedTree?.AscendancyName} | PoBDps={swt.PoBDps:N0} | Sups=[{swt.SupportsSummary}]");
+        Assert.True(swt.PoBDps > 150_000, $"Expected Shockwave Totem multi-totem PoB DPS > 150k, got {swt.PoBDps:N0}");
+
+        // Phase 4: Constrained Pareto Frontier excludes non-matching builds cleanly
+        var sampleBuilds = new List<EvaluatedBuild>
+        {
+            new() { SkillName = "CheapNonImmune", TotalCostChaos = 100, PoBDps = 12_000_000, EffectiveDps = 12_000_000, IsFeasible = true, FreezeAvoidChance = 0 },
+            new() { SkillName = "ImmuneMatch", TotalCostChaos = 1500, PoBDps = 11_000_000, EffectiveDps = 11_000_000, IsFeasible = true, FreezeAvoidChance = 100, ShockAvoidChance = 100, IgniteAvoidChance = 100 }
+        };
+        var paretoFilter = new BuildConstraints { MinDps = 10_000_000, RequireFreezeImmune = true };
+        SlotOptimizerEngine.MarkParetoFrontier(sampleBuilds, FrontierAxisMode.AllRounder, paretoFilter);
+        Assert.False(sampleBuilds[0].IsParetoOptimal);
+        Assert.True(sampleBuilds[1].IsParetoOptimal);
+    }
 }

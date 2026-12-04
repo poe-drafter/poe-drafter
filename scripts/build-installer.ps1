@@ -5,7 +5,7 @@
     custom PoE Drafter icon, clean Add/Remove Programs uninstaller) + Portable ZIP.
 #>
 param(
-    [string]$Version = "0.37.1",
+    [string]$Version = "0.38.0",
     [switch]$SkipInstaller,
     [switch]$NoRestore
 )

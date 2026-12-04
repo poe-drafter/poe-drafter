@@ -118,7 +118,8 @@ public sealed record TreeSolveDirective(
     string PreferredAscendancy = "",
     int GearTier = 1,
     bool StrictAscendancy = false,
-    bool ForbidShieldKeystones = false);
+    bool ForbidShieldKeystones = false,
+    BuildConstraints? Constraints = null);
 
 public sealed class AuraExport
 {
@@ -799,6 +800,10 @@ public sealed class PassiveTreeSolver
         bool isDw = effCtx.IsDualWield;
         bool usesStaff = effCtx.UsesStaff;
 
+        var minionNodeLogDps = profile.IsMinion
+            ? AlgebraicSolverAdapter.BuildMinionPassiveLogDpsMap(AlgebraicCategory, profile)
+            : null;
+
         var nodeVec = new ModFeatureVec[_mainNodes.Length];
         var nodeHasOffense = new bool[_mainNodes.Length];
         for (int i = 0; i < _mainNodes.Length; i++)
@@ -806,6 +811,23 @@ public sealed class PassiveTreeSolver
             var n = _mainNodes[i];
             var bv = n.BaseVec;
             float resLogDps = ComputeResourceElasticityLogDps(n, profile);
+            if (minionNodeLogDps is not null && minionNodeLogDps.TryGetValue(n.Id, out float mLog))
+                resLogDps += mLog;
+            if (profile.IsMinion)
+            {
+                // Two-actor fiber isolation: player-only tree offense does not scale minion DPS;
+                // project strictly the minion fiber + aura effect onto nodeVec[i].
+                if (MathF.Abs(resLogDps) <= 1e-4f && bv.IncAuraEffect <= 1e-4f) continue;
+                var mv = new ModFeatureVec
+                {
+                    IncAuraEffect = bv.IncAuraEffect,
+                    LogMoreHitGeneric = resLogDps,
+                    LogMoreAilmentGeneric = profile.IsDoT ? resLogDps : 0f
+                };
+                nodeVec[i] = mv;
+                nodeHasOffense[i] = !mv.IsZeroOffense();
+                continue;
+            }
             if (n.Deltas.Count == 0 && bv.IsZeroOffense() && MathF.Abs(resLogDps) <= 1e-4f) continue;
             var v = ModFeatureTable.ResolveTaggedVecForSkill(
                 in bv, n.Deltas, modFlags, kwFlags,
@@ -862,15 +884,30 @@ public sealed class PassiveTreeSolver
             foreach (var an in ap.Nodes)
             {
                 var anbv = an.BaseVec;
-                var rv = ModFeatureTable.ResolveTaggedVecForSkill(
-                    in anbv, an.Deltas, modFlags, kwFlags,
-                    skillTypeSet, gemTagSet, skillNameLower, skillBaseNameLower,
-                    ascConds, in ascStats);
+                ModFeatureVec rv;
                 float ascResLog = ComputeResourceElasticityLogDps(an, profile);
-                if (MathF.Abs(ascResLog) > 1e-4f)
+                if (minionNodeLogDps is not null && minionNodeLogDps.TryGetValue(an.Id, out float ascMLog))
+                    ascResLog += ascMLog;
+                if (profile.IsMinion)
                 {
-                    rv.LogMoreHitGeneric += ascResLog;
-                    if (profile.IsDoT) rv.LogMoreAilmentGeneric += ascResLog;
+                    rv = new ModFeatureVec
+                    {
+                        IncAuraEffect = anbv.IncAuraEffect,
+                        LogMoreHitGeneric = ascResLog,
+                        LogMoreAilmentGeneric = profile.IsDoT ? ascResLog : 0f
+                    };
+                }
+                else
+                {
+                    rv = ModFeatureTable.ResolveTaggedVecForSkill(
+                        in anbv, an.Deltas, modFlags, kwFlags,
+                        skillTypeSet, gemTagSet, skillNameLower, skillBaseNameLower,
+                        ascConds, in ascStats);
+                    if (MathF.Abs(ascResLog) > 1e-4f)
+                    {
+                        rv.LogMoreHitGeneric += ascResLog;
+                        if (profile.IsDoT) rv.LogMoreAilmentGeneric += ascResLog;
+                    }
                 }
                 av.AddInPlace(in rv);
                 aLife += an.IncLife;
@@ -927,7 +964,8 @@ public sealed class PassiveTreeSolver
                 scalingAxis: dir.ScalingAxis);
 
         string akKey = dir.AnchorKeystones is { Count: > 0 } ? string.Join(",", dir.AnchorKeystones) : "";
-        string solveKey = $"{profile.SkillName}|{effCtx.ContextKey}|{(effBuildAccuracy ? 1 : 0)}|{(buildClear ? 1 : 0)}|{(buildEhp ? 1 : 0)}|{akKey}|{dir.ScalingAxis}|{dir.ForceDefenseProfile}|{dir.TimelessConqueror}|{(dir.PreferShieldBlock ? 1 : 0)}|{(dir.PreferBrandLoop ? 1 : 0)}|{(dir.PreferTotemProxy ? 1 : 0)}|{dir.PreferredAscendancy}|{dir.GearTier}|{(dir.StrictAscendancy ? 1 : 0)}|{(dir.ForbidShieldKeystones ? 1 : 0)}";
+        string cKey = dir.Constraints is { HasAny: true, ApplyToNextDraft: true } ? dir.Constraints.Signature : "";
+        string solveKey = $"{profile.SkillName}|{effCtx.ContextKey}|{(effBuildAccuracy ? 1 : 0)}|{(buildClear ? 1 : 0)}|{(buildEhp ? 1 : 0)}|{akKey}|{dir.ScalingAxis}|{dir.ForceDefenseProfile}|{dir.TimelessConqueror}|{(dir.PreferShieldBlock ? 1 : 0)}|{(dir.PreferBrandLoop ? 1 : 0)}|{(dir.PreferTotemProxy ? 1 : 0)}|{dir.PreferredAscendancy}|{dir.GearTier}|{(dir.StrictAscendancy ? 1 : 0)}|{(dir.ForbidShieldKeystones ? 1 : 0)}|{cKey}";
         if (_solveMemo.TryGetValue(solveKey, out var cachedSolve))
             return cachedSolve;
 
@@ -1873,13 +1911,17 @@ public sealed class PassiveTreeSolver
             }
         }
 
-        // Phase J: Allocate up to 3 nearby Jewel Sockets (<= 3 pts away) and socket gradient-matched Rare Jewels!
-        int jewelCap = Math.Min(3, Math.Max(1, directive.GearTier + 1));
+        // Phase J: Allocate up to 3 nearby Jewel Sockets (<= 3 pts away; <= 5 pts if immunity constraints need sockets!)
+        var activeCon = directive.Constraints is { HasAny: true, ApplyToNextDraft: true } ? directive.Constraints : null;
+        bool needJewelImmunity = activeCon is not null && (activeCon.RequireCorruptedBloodImmune
+            || activeCon.RequireStunImmune || activeCon.RequireBleedImmune || activeCon.RequirePoisonImmune);
+        int jewelCap = Math.Min(3, Math.Max(needJewelImmunity ? 2 : 1, directive.GearTier + 1));
+        int maxJewelDist = needJewelImmunity ? 6 : 4;
         int jewelsAllocated = 0;
         while (jewelsAllocated < jewelCap && pointsUsed <= MainPassiveBudget - 2)
         {
             int bestSockIdx = -1;
-            int bestSockDist = 4; // Must be <= 3 points away
+            int bestSockDist = maxJewelDist;
             foreach (int sIdx in _jewelSocketIndices)
             {
                 if (allocated[sIdx]) continue;
@@ -1894,7 +1936,22 @@ public sealed class PassiveTreeSolver
             if (bestSockIdx < 0) break;
             CommitPathTo(bestSockIdx);
             int sockNodeId = _mainNodes[bestSockIdx].Id;
-            socketedJewels[sockNodeId] = BuildGradientMatchedRareJewel(profile, hasChaosInoculation, isCritBuildPre, directive.ScalingAxis, directive.GearTier);
+            bool addCbImplicit = activeCon is { RequireCorruptedBloodImmune: true } && jewelsAllocated == 0;
+            bool useAbyssImmunityJewel = activeCon is not null && jewelsAllocated < 2
+                && (activeCon.RequireStunImmune || activeCon.RequireBleedImmune || activeCon.RequirePoisonImmune);
+            if (useAbyssImmunityJewel)
+            {
+                socketedJewels[sockNodeId] = BuildConstraintAbyssJewel(
+                    profile, hasChaosInoculation,
+                    addCbImplicit,
+                    needStun: activeCon!.RequireStunImmune,
+                    needBleed: activeCon.RequireBleedImmune,
+                    needPoison: activeCon.RequirePoisonImmune);
+            }
+            else
+            {
+                socketedJewels[sockNodeId] = BuildGradientMatchedRareJewel(profile, hasChaosInoculation, isCritBuildPre, directive.ScalingAxis, directive.GearTier, addCbImplicit);
+            }
             if (hasChaosInoculation) curEs += 0.08; else curIncLife += 0.07;
             if (isCritBuildPre) curVec.CritMulti += 0.24f;
             else if (profile.IsDoT) curVec.IncDot += 0.16f;
@@ -2007,6 +2064,13 @@ public sealed class PassiveTreeSolver
             resUsed += cost;
             curVec.AddInPlace(in auraVecs[idx]);
             return true;
+        }
+
+        // Constraint-Driven Elemental Ailment Immunity (Lagrangian dual):
+        // Purity of Elements grants authentic 100% Freeze/Shock/Ignite/Chill immunity + 34% All Ele Res inside PoB!
+        if (activeCon is { HasAnyEleAilmentConstraint: true })
+        {
+            TryAddAura("Purity of Elements");
         }
 
         if (buildEhp)
@@ -2205,7 +2269,8 @@ public sealed class PassiveTreeSolver
         string masteryHash = string.Join(",", masterySelections.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key}:{kv.Value}"));
         string jewelHash = string.Join(",", socketedJewels.Keys.OrderBy(x => x)) + (string.IsNullOrEmpty(watchersEyeLabel) ? "" : "|" + watchersEyeLabel);
         string eldHash = string.Join(";", eldritch.ImplicitsBySlot.OrderBy(kv => kv.Key).Select(kv => kv.Key + "=" + string.Join("|", kv.Value)));
-        string rawHash = $"{ascPath.ClassId}|{ascPath.AscendClassId}|{(profile.IsAttack && buildAccuracy ? 1 : 0)}{(buildClear ? 1 : 0)}{(buildEhp ? 1 : 0)}|{defProfile}|{directive.ScalingAxis}|{directive.GearTier}|{anoint}|{timelessSocketNodeId}:{directive.TimelessConqueror}|M={masteryHash}|J={jewelHash}|E={eldHash}|ENL={auraEnlightenLvl}|{string.Join(",", allNodeIds.OrderBy(x => x))}|{string.Join(",", chosenAuras)}|{string.Join(",", activeFlasks)}|{string.Join(",", genBuffs)}";
+        string cHash = activeCon is not null ? activeCon.Signature : "";
+        string rawHash = $"{ascPath.ClassId}|{ascPath.AscendClassId}|{(profile.IsAttack && buildAccuracy ? 1 : 0)}{(buildClear ? 1 : 0)}{(buildEhp ? 1 : 0)}|{defProfile}|{directive.ScalingAxis}|{directive.GearTier}|{anoint}|{timelessSocketNodeId}:{directive.TimelessConqueror}|C={cHash}|M={masteryHash}|J={jewelHash}|E={eldHash}|ENL={auraEnlightenLvl}|{string.Join(",", allNodeIds.OrderBy(x => x))}|{string.Join(",", chosenAuras)}|{string.Join(",", activeFlasks)}|{string.Join(",", genBuffs)}";
         string shortHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawHash)))[..12];
 
         var spec = new SolvedTreeSpec
@@ -2248,10 +2313,12 @@ public sealed class PassiveTreeSolver
         bool isCI,
         bool isCrit,
         string scalingAxis,
-        int gearTier)
+        int gearTier,
+        bool corruptedBloodImmune = false)
     {
         string defLine = isCI ? "8% increased maximum Energy Shield\n" : "7% increased maximum Life\n";
         string baseJewel = isCI ? "Cobalt Jewel" : (profile.IsAttack ? "Viridian Jewel" : "Crimson Jewel");
+        string impBlock = corruptedBloodImmune ? "Implicits: 1\nCorrupted Blood cannot be inflicted on you\n" : "";
         string off1, off2;
         if (profile.IsDoT)
         {
@@ -2278,7 +2345,27 @@ public sealed class PassiveTreeSolver
             "Omni" => "+10 to all Attributes\n",
             _ => (isCI ? "+14 to Intelligence\n" : (gearTier >= 2 ? "+10% to all Elemental Resistances\n" : ""))
         };
-        return $"Rarity: RARE\nDrafted Rare Jewel\n{baseJewel}\n{defLine}{off1}{off2}{statLine}";
+        return $"Rarity: RARE\nDrafted Rare Jewel\n{baseJewel}\n{impBlock}{defLine}{off1}{off2}{statLine}";
+    }
+
+    private static string BuildConstraintAbyssJewel(
+        SkillBaseProfile profile,
+        bool isCI,
+        bool corruptedBloodImmune,
+        bool needStun,
+        bool needBleed,
+        bool needPoison)
+    {
+        string baseJewel = profile.IsSpell ? "Hypnotic Eye Jewel" : "Searching Eye Jewel";
+        string impBlock = corruptedBloodImmune ? "Implicits: 1\nCorrupted Blood cannot be inflicted on you\n" : "";
+        string defLine = isCI ? "+34 to maximum Energy Shield\n" : "+34 to maximum Life\n";
+        var mods = new List<string> { defLine };
+        if (needStun) mods.Add("50% chance to Avoid being Stunned\n");
+        if (needBleed) mods.Add("50% chance to Avoid Bleeding\n");
+        if (needPoison) mods.Add("50% chance to Avoid being Poisoned\n");
+        if (mods.Count < 4)
+            mods.Add(profile.IsAttack ? "6% increased Attack Speed if you've dealt a Critical Strike Recently\n" : "5% increased Cast Speed if you've dealt a Critical Strike Recently\n");
+        return $"Rarity: RARE\nConstraint Abyss Jewel\n{baseJewel}\n{impBlock}{string.Concat(mods.Take(4))}";
     }
 
     private static List<string> ComputeProducerGatedBuffs(

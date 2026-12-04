@@ -18,17 +18,17 @@ Grab the latest Windows Installer or Portable ZIP from **[Releases](https://gith
 ## Features
 
 - **Build Finder & Archetype Planner:**
-  - Screens 400+ non-minion active skills, supports, unique items, and multi-skill combos (Cast on Crit, Arcanist Brand, Blade Blast, Spell Totem proxies, Hexblast Mines, Warcry Slams, and item-granted skills like Death's Oath and Whispering Ice) against live `poe.ninja` prices.
+  - Screens 400+ active skills (attacks, spells, minions, multi-totem/ballista/trap/mine proxies, Cast on Crit, Arcanist Brand, Blade Blast, Hexblast Mines, Warcry Slams, and item-granted skills like Death's Oath, Whispering Ice, and Relic of the Pact) against live `poe.ninja` prices.
   - Solves connected Lv90–95 passive trees (up to 110 passive points + 8 Ascendancy points), auras, utility flasks, anoints, and baseline rare resists/attributes, then exports a ready-to-import Path of Building code in one click.
-  - Pin any Unique, Skill, Ascendancy, or Keystone to draft around a specific core, and compare builds across **All-Rounder**, **Chill Mapper**, **Boss Rusher**, **Tanky**, and **Scaling** views.
+  - Pin any Unique, Skill, Ascendancy, or Keystone to draft around a specific core, filter live by DPS/eHP/Max-Hit floors and **Immunities** (`Freeze`, `Shock`, `Ignite`, `Stun`, `Corrupted Blood`, `Bleed`, `Poison`, `100% Suppress`) with instant constrained Pareto frontier updates and 1-click **Re-Draft for Filters**, and compare builds across **All-Rounder**, **Chill Mapper**, **Boss Rusher**, **Tanky**, and **Scaling** views.
 - **Optimize Existing Character:**
   - Import your build via `pobb.in` link, Path of Building export code, or raw PoB XML.
   - Lock or unlock any of your 10 equipped gear slots, main active skill gem (including Transfigured variants), support gems, amulet anoint, passive tree (with a Regret Orb budget), and utility links.
   - Inspect instant **Before → After** telemetry (`DPS`, `eHP`, `Phys/Ele Max Hit`, `Min Ele Res`, `Unreserved Mana`), review structured gear/gem/tree diffs in the **Live Character Diff** pane, copy a plain-text **Shopping & Respec List**, or export the upgraded build straight back to Path of Building.
 - **Headless PoB Calculations & Honesty Guardrails:**
   - Bundles Path of Building Community 3.30's Lua calculation scripts and LuaJIT runtime (`lua51.dll`) in-process across a background worker pool — no separate PoB app is launched.
-  - Narrows candidates with a fast Stage-1 analytical/algebraic screener, then verifies finalists, leave-one-out pruning, and character upgrades through the bundled headless PoB Lua engine.
-  - Enforces physical socket/link limits, positive unreserved mana (auto-trimming auras so skills can be cast), and unticked Guard skills for honest one-shot Max Hit numbers, while penalizing and flagging mana/life/ES sustain gaps, thin recovery, and uncapped resistances.
+  - Uses PoB-measured skill & build sensitivity Jacobians (1-step differentiable tangent pullback over Life, ES, Mana, Armour, Evasion, and Attributes) plus a fast Stage-1 algebraic screener to discover resource-scaling skills and phase-shift unique synergies without hardcoded item/skill lists, then verifies finalists, leave-one-out pruning, and character upgrades through the bundled headless PoB Lua engine.
+  - Enforces physical socket/link limits (including item-granted skill slots and legal stage limits for reservation channelling skills), positive unreserved mana (auto-trimming auras so skills can be cast), and unticked Guard skills for honest one-shot Max Hit numbers, while penalizing and flagging mana/life/ES sustain gaps, thin recovery, and uncapped resistances.
 - **Game-Safe Performance & Offline Caching:**
   - Automatically scales worker count to your CPU and RAM (`Auto`, `Quiet`, and `Max Speed` profiles), detects hybrid P+E CPUs, and yields automatically via Windows 11 EcoQoS (lowest thread priority on Windows 10) whenever Path of Exile or another fullscreen app is active.
   - Caches headless PoB evaluations and `poe.ninja` price snapshots locally in `%LOCALAPPDATA%\PoEDrafter` (polite rate-limited refresh with 45-minute cooldown).

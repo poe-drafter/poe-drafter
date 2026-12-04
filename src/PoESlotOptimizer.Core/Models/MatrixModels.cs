@@ -453,6 +453,7 @@ public sealed class SkillBaseProfile
     public bool IsProjectile { get; set; }
     public bool IsArea { get; set; }
     public bool IsDoT { get; set; }
+    public bool IsMinion { get; set; }
     public bool IsRetaliation { get; set; }
     public string GrantedByUniqueName { get; set; } = "";
     public string GrantedSkillId { get; set; } = "";
@@ -884,6 +885,22 @@ public sealed class ModFeatureTable
                         slotLocals[sl] = curLocal;
                     }
                 }
+            }
+
+            if (skill.IsMinion)
+            {
+                // Two-actor fiber isolation: player-only offense on UniqueItems does not apply to minions
+                // (keep only +GemLevels and flat defensive markers; Minion:* pullback supplies exact minion offense).
+                var kept = new ModFeatureVec
+                {
+                    GemLevels = globalVec.GemLevels,
+                    IncAuraEffect = globalVec.IncAuraEffect,
+                    FlatLife = globalVec.FlatLife,
+                    IncLife = globalVec.IncLife,
+                    TotalEleRes = globalVec.TotalEleRes,
+                    Flags = globalVec.Flags
+                };
+                globalVec = kept;
             }
 
             domain.UniqueGlobalFeatures[name] = globalVec;

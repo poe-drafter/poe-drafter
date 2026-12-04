@@ -215,11 +215,17 @@ public sealed class ProducerConsumerGraph
             AddProducer(new ProducerEdge("Intimidating Cry", FactorToken.Exertion, SupplyRate: 2.0, DefaultSlot: "Helmet", BundledSupports: crySups, IsAutomated: true));
         }
 
-        // 6. ProxyHost transitions (Spell Totem / High-Impact Mine for stationary channelers & self-cast)
+        // 6. ProxyHost transitions (Spell Totem / Ballista Totem / High-Impact Mine / Multi-Trap)
         if (HasSupport("Spell Totem"))
             AddProducer(new ProducerEdge(CanonicalSupport("Spell Totem"), FactorToken.ProxyHost, SupplyRate: 3.0, DefaultSlot: "Body Armour", BundledSupports: new(), IsAutomated: true));
+        if (HasSupport("Ballista Totem"))
+            AddProducer(new ProducerEdge(CanonicalSupport("Ballista Totem"), FactorToken.ProxyHost, SupplyRate: 3.0, DefaultSlot: "Body Armour", BundledSupports: new(), IsAutomated: true));
         if (HasSupport("High-Impact Mine"))
             AddProducer(new ProducerEdge(CanonicalSupport("High-Impact Mine"), FactorToken.ProxyHost, SupplyRate: 4.0, DefaultSlot: "Body Armour", BundledSupports: new(), IsAutomated: true));
+        if (HasSupport("Cluster Traps"))
+            AddProducer(new ProducerEdge(CanonicalSupport("Cluster Traps"), FactorToken.ProxyHost, SupplyRate: 4.0, DefaultSlot: "Body Armour", BundledSupports: new(), IsAutomated: true));
+        if (HasSupport("Multiple Traps"))
+            AddProducer(new ProducerEdge(CanonicalSupport("Multiple Traps"), FactorToken.ProxyHost, SupplyRate: 3.0, DefaultSlot: "Body Armour", BundledSupports: new(), IsAutomated: true));
 
         // 7. Zero-Click ActiveHexOnEnemy producers (Blasphemy aura curses + Arcanist Brand curses!)
         if (HasSupport("Blasphemy"))
@@ -429,10 +435,30 @@ public sealed class ProducerConsumerGraph
             reqs.Add(new ConsumerRequirement(FactorToken.Exertion, DemandPerUse: 1.0, MaxStageCap: 2, Mandatory: false));
         }
 
-        // 6. Stationary Channeling ProxyHost conversion (Spell Totem / Mine turns rooted channeler into mobile build!)
-        if (skill.IsSpell && isChannel && !skill.IsMinion && !skill.IsItemGranted && isTotemable)
+        // 6. ProxyHost conversion: Spell Totem / Ballista Totem / High-Impact Mine / Multi-Trap!
+        bool isNativeTotem = HasSkillType("SummonsTotem") || skill.Tags.Any(t => t.Equals("Totem", StringComparison.OrdinalIgnoreCase));
+        bool isNativeTrap = HasSkillType("Trapped") || skill.Tags.Any(t => t.Equals("Trap", StringComparison.OrdinalIgnoreCase));
+        bool isNativeMine = HasSkillType("RemoteMined") || skill.Tags.Any(t => t.Equals("Mine", StringComparison.OrdinalIgnoreCase));
+        bool isMineable = algEnt is not null ? HasSkillType("Mineable") : (skill.IsSpell && !isChannel && !isBrand && !skill.IsItemGranted);
+
+        if (!skill.IsMinion && !skill.IsItemGranted && !isNativeTotem && !isNativeTrap && !isNativeMine)
         {
-            reqs.Add(new ConsumerRequirement(FactorToken.ProxyHost, DemandPerUse: 1.0, MaxStageCap: 3, Mandatory: false));
+            if (skill.IsSpell && !skill.IsAttack && !isBrand && isTotemable)
+            {
+                reqs.Add(new ConsumerRequirement(FactorToken.ProxyHost, DemandPerUse: 1.0, MaxStageCap: 4, Mandatory: false));
+            }
+            else if (skill.IsAttack && !skill.IsMelee && isTotemable)
+            {
+                reqs.Add(new ConsumerRequirement(FactorToken.ProxyHost, DemandPerUse: 1.0, MaxStageCap: 4, Mandatory: false));
+            }
+            else if (skill.IsSpell && isMineable && !isChannel && !isBrand)
+            {
+                reqs.Add(new ConsumerRequirement(FactorToken.ProxyHost, DemandPerUse: 1.0, MaxStageCap: 4, Mandatory: false));
+            }
+        }
+        else if (isNativeTrap && !skill.IsMinion && !skill.IsItemGranted)
+        {
+            reqs.Add(new ConsumerRequirement(FactorToken.ProxyHost, DemandPerUse: 1.0, MaxStageCap: 4, Mandatory: false));
         }
 
         // 7. ActiveHexOnEnemy consumers (Mandatory for Hexblast / Bane; zero-click DPS multiplier for Spells!)
@@ -758,9 +784,65 @@ public sealed class ProducerConsumerGraph
                             TreeDirective: new TreeSolveDirective(PreferredAscendancy: "Saboteur")));
                     }
                 }
+                else if (skill.Tags.Any(t => t.Equals("Trap", StringComparison.OrdinalIgnoreCase)))
+                {
+                    // Native Trap multi-throw proxy (Cluster Traps / Multiple Traps)
+                    var trapSup = producers.FirstOrDefault(p => p.GemName.Contains("Cluster Traps", StringComparison.OrdinalIgnoreCase))
+                        ?? producers.FirstOrDefault(p => p.GemName.Contains("Multiple Traps", StringComparison.OrdinalIgnoreCase));
+                    if (trapSup is not null && !baseMainSupports.Any(s => s.Equals(trapSup.GemName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var filteredBase = baseMainSupports
+                            .Where(s => !s.Contains("Trap", StringComparison.OrdinalIgnoreCase))
+                            .Take(Math.Max(0, mainSlotCap - 2))
+                            .ToList();
+                        var trapSups = new List<string> { trapSup.GemName };
+                        trapSups.AddRange(filteredBase);
+                        graphs.Add(new MaterializedFactorGraph(
+                            ComboLabel: trapSup.GemName,
+                            MainSlot: mainSlot,
+                            MainSupports: trapSups,
+                            SecondaryGroups: new(),
+                            SecondaryRoles: new(),
+                            IsOneButton: true,
+                            MainSkillStageCount: 0,
+                            MainSkillCount: 1,
+                            MainActiveSkillIndex: 1,
+                            ExpectedEaseGain: 12,
+                            ExpectedClearGain: 18,
+                            FlowSummary: $"{trapSup.GemName} → multi-trap overlap burst"));
+                    }
+                }
+                else if (skill.IsAttack && !skill.IsMelee)
+                {
+                    var ballista = producers.FirstOrDefault(p => p.GemName.Contains("Ballista Totem", StringComparison.OrdinalIgnoreCase));
+                    if (ballista is not null)
+                    {
+                        var filteredBase = baseMainSupports
+                            .Where(s => !s.Contains("Totem", StringComparison.OrdinalIgnoreCase) && !s.Contains("Mirage", StringComparison.OrdinalIgnoreCase))
+                            .Take(Math.Max(0, mainSlotCap - 2))
+                            .ToList();
+                        var balSups = new List<string> { ballista.GemName };
+                        balSups.AddRange(filteredBase);
+                        graphs.Add(new MaterializedFactorGraph(
+                            ComboLabel: "Ballista Totem Proxy",
+                            MainSlot: mainSlot,
+                            MainSupports: balSups,
+                            SecondaryGroups: new(),
+                            SecondaryRoles: new(),
+                            IsOneButton: true,
+                            MainSkillStageCount: 0,
+                            MainSkillCount: 1, // PoB Little's Law ActiveTotemLimit computes exact steady-state count!
+                            MainActiveSkillIndex: 1,
+                            ExpectedEaseGain: 28,
+                            ExpectedClearGain: 10,
+                            FlowSummary: "Ballista Totem proxy (Ancestral Bond + Little's Law ActiveTotemLimit)",
+                            TreeDirective: new TreeSolveDirective(AnchorKeystones: ["Ancestral Bond"], PreferTotemProxy: true)));
+                    }
+                }
                 else
                 {
-                    var totem = producers.FirstOrDefault(p => p.GemName.Contains("Totem", StringComparison.OrdinalIgnoreCase));
+                    var totem = producers.FirstOrDefault(p => p.GemName.Contains("Spell Totem", StringComparison.OrdinalIgnoreCase))
+                        ?? producers.FirstOrDefault(p => p.GemName.Contains("Totem", StringComparison.OrdinalIgnoreCase));
                     if (totem is not null)
                     {
                         var filteredBase = baseMainSupports
@@ -780,11 +862,11 @@ public sealed class ProducerConsumerGraph
                             SecondaryRoles: new(),
                             IsOneButton: true,
                             MainSkillStageCount: 0,
-                            MainSkillCount: 3, // Ancestral Bond + Multiple Totems / standard 3 active totems
+                            MainSkillCount: 1, // PoB Little's Law ActiveTotemLimit computes exact steady-state count (3..5 totems)!
                             MainActiveSkillIndex: 1,
-                            ExpectedEaseGain: 38,
+                            ExpectedEaseGain: 34,
                             ExpectedClearGain: 10,
-                            FlowSummary: $"Spell Totem proxy (3 totems + Ancestral Bond) → eliminates rooted channeling",
+                            FlowSummary: "Spell Totem proxy (Ancestral Bond + PoB Little's Law ActiveTotemLimit)",
                             TreeDirective: new TreeSolveDirective(AnchorKeystones: ["Ancestral Bond"], PreferTotemProxy: true)));
                     }
                 }

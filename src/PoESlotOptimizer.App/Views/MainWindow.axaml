@@ -711,38 +711,149 @@
               <GridSplitter Grid.Row="1" ResizeDirection="Rows" Margin="8,2"
                             ToolTip.Tip="Drag to resize chart and build table" />
 
-              <!-- Bottom: Compact Table Filter Strip + Scannable 10-Column Builds DataGrid -->
+              <!-- Bottom: Compact Faceted Filter Strip + Scannable Builds DataGrid -->
               <DockPanel Grid.Row="2">
-                <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,Auto,*" Margin="0,0,0,6">
-                  <Grid Grid.Column="0" Width="252" Margin="0,0,8,0">
-                    <AutoCompleteBox x:Name="SkillFilterTextBox"
-                                     Watermark="Filter by skill, unique, support..."
-                                     ItemsSource="{Binding SkillFilterSuggestions}"
-                                     Text="{Binding SkillFilterText}"
-                                     FilterMode="Contains"
-                                     MinimumPrefixLength="1"
-                                     MinimumPopulateDelay="0:0:0.05"
-                                     MaxDropDownHeight="240"
-                                     Padding="8,4,26,4"
-                                     ToolTip.Tip="Filter drafted builds table by text" />
-                    <Button x:Name="ClearSkillFilterButton" Classes="clear-input"
-                            Content="✕"
-                            Command="{Binding ClearSkillFilterCommand}"
-                            IsVisible="{Binding HasSkillFilter}"
-                            HorizontalAlignment="Right" VerticalAlignment="Center"
-                            Margin="0,0,3,0"
-                            ToolTip.Tip="Clear build table filter text" />
-                  </Grid>
-                  <ComboBox x:Name="ArchetypeComboBox" Grid.Column="1" MinWidth="136"
-                            ItemsSource="{Binding Archetypes}"
-                            SelectedItem="{Binding SelectedArchetype}"
+                <StackPanel DockPanel.Dock="Top" Spacing="5" Margin="0,0,0,6">
+                  <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*">
+                    <Grid Grid.Column="0" Width="228" Margin="0,0,6,0">
+                      <AutoCompleteBox x:Name="SkillFilterTextBox"
+                                       Watermark="Filter by skill, unique, support..."
+                                       ItemsSource="{Binding SkillFilterSuggestions}"
+                                       Text="{Binding SkillFilterText}"
+                                       FilterMode="Contains"
+                                       MinimumPrefixLength="1"
+                                       MinimumPopulateDelay="0:0:0.05"
+                                       MaxDropDownHeight="240"
+                                       Padding="8,4,26,4"
+                                       ToolTip.Tip="Filter drafted builds table by text" />
+                      <Button x:Name="ClearSkillFilterButton" Classes="clear-input"
+                              Content="✕"
+                              Command="{Binding ClearSkillFilterCommand}"
+                              IsVisible="{Binding HasSkillFilter}"
+                              HorizontalAlignment="Right" VerticalAlignment="Center"
+                              Margin="0,0,3,0"
+                              ToolTip.Tip="Clear build table filter text" />
+                    </Grid>
+                    <ComboBox x:Name="ArchetypeComboBox" Grid.Column="1" MinWidth="124"
+                              ItemsSource="{Binding Archetypes}"
+                              SelectedItem="{Binding SelectedArchetype}"
+                              Margin="0,0,6,0"
+                              ToolTip.Tip="Filter builds by attack, spell, or minion" />
+                    <ComboBox x:Name="MinDpsComboBox" Grid.Column="2" MinWidth="106"
+                              ItemsSource="{Binding MinDpsOptions}"
+                              SelectedItem="{Binding SelectedMinDpsOption}"
+                              Margin="0,0,6,0"
+                              ToolTip.Tip="Filter table by minimum PoB Full DPS" />
+                    <Button x:Name="ConstraintFiltersButton" Grid.Column="3" Classes="subtle"
+                            Content="{Binding ConstraintsButtonLabel}"
                             Margin="0,0,10,0"
-                            ToolTip.Tip="Filter builds by attack or spell" />
-                  <TextBlock Grid.Column="2" Classes="muted" VerticalAlignment="Center"
-                             Text="{Binding EconomySummary}"
-                             ToolTip.Tip="{Binding EconomySummary}"
-                             TextTrimming="CharacterEllipsis" />
-                </Grid>
+                            ToolTip.Tip="Filter builds by immunities and defense floors">
+                      <Button.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedLeft">
+                          <StackPanel Width="296" Spacing="8" Margin="4">
+                            <TextBlock Classes="section" Text="IMMUNITIES" />
+                            <CheckBox x:Name="FilterFullEleCheckBox"
+                                      Content="Full Ele Ailment Immune (Freeze + Shock + Ignite)"
+                                      FontWeight="SemiBold"
+                                      IsChecked="{Binding FilterFullEleAilmentImmune}"
+                                      ToolTip.Tip="Require 100% Freeze, Shock, and Ignite immunity" />
+                            <UniformGrid Columns="3">
+                              <CheckBox x:Name="FilterFreezeCheckBox" Content="Freeze" IsChecked="{Binding FilterFreezeImmune}"
+                                        ToolTip.Tip="Require 100% Freeze avoidance" />
+                              <CheckBox x:Name="FilterShockCheckBox" Content="Shock" IsChecked="{Binding FilterShockImmune}"
+                                        ToolTip.Tip="Require 100% Shock avoidance" />
+                              <CheckBox x:Name="FilterIgniteCheckBox" Content="Ignite" IsChecked="{Binding FilterIgniteImmune}"
+                                        ToolTip.Tip="Require 100% Ignite avoidance" />
+                            </UniformGrid>
+                            <UniformGrid Columns="2">
+                              <CheckBox x:Name="FilterStunCheckBox" Content="Stun Immune" IsChecked="{Binding FilterStunImmune}"
+                                        ToolTip.Tip="Require 100% Stun avoidance or immunity" />
+                              <CheckBox x:Name="FilterCbCheckBox" Content="Corrupted Blood" IsChecked="{Binding FilterCorruptedBloodImmune}"
+                                        ToolTip.Tip="Require Corrupted Blood immunity" />
+                            </UniformGrid>
+                            <UniformGrid Columns="2">
+                              <CheckBox x:Name="FilterBleedCheckBox" Content="Bleed Immune" IsChecked="{Binding FilterBleedImmune}"
+                                        ToolTip.Tip="Require 100% Bleed avoidance" />
+                              <CheckBox x:Name="FilterPoisonCheckBox" Content="Poison Immune" IsChecked="{Binding FilterPoisonImmune}"
+                                        ToolTip.Tip="Require 100% Poison avoidance" />
+                            </UniformGrid>
+
+                            <Separator Margin="0,2" />
+                            <TextBlock Classes="section" Text="DEFENSE CAPS &amp; FLOORS" />
+                            <CheckBox x:Name="FilterSuppressCapCheckBox" Content="100% Spell Suppression" IsChecked="{Binding FilterSpellSuppressCap}"
+                                      ToolTip.Tip="Require 100% Spell Suppression chance" />
+                            <UniformGrid Columns="2">
+                              <CheckBox x:Name="FilterCappedResCheckBox" Content="Capped Ele Res" IsChecked="{Binding FilterCappedRes}"
+                                        ToolTip.Tip="Require capped 75% elemental resistances" />
+                              <CheckBox x:Name="FilterChaosPosCheckBox" Content="Chaos ≥0% / CI" IsChecked="{Binding FilterChaosResPositive}"
+                                        ToolTip.Tip="Require positive Chaos Resistance or CI" />
+                            </UniformGrid>
+                            <Grid ColumnDefinitions="*,*" Margin="0,2,0,0">
+                              <ComboBox x:Name="MinEhpComboBox" Grid.Column="0" HorizontalAlignment="Stretch" Margin="0,0,4,0"
+                                        ItemsSource="{Binding MinEhpOptions}" SelectedItem="{Binding SelectedMinEhpOption}"
+                                        ToolTip.Tip="Minimum PoB Effective HP floor" />
+                              <ComboBox x:Name="MinPhysHitComboBox" Grid.Column="1" HorizontalAlignment="Stretch" Margin="4,0,0,0"
+                                        ItemsSource="{Binding MinPhysHitOptions}" SelectedItem="{Binding SelectedMinPhysHitOption}"
+                                        ToolTip.Tip="Minimum PoB Physical Max Hit floor" />
+                            </Grid>
+
+                            <Separator Margin="0,2" />
+                            <CheckBox x:Name="ApplyConstraintsToDraftCheckBox"
+                                      Content="Solve for active filters on Draft Builds"
+                                      IsChecked="{Binding ApplyConstraintsToDraft}"
+                                      ToolTip.Tip="Optimize for active constraints on Draft Builds" />
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                              <Button x:Name="ClearConstraintsFlyoutButton" Grid.Column="0" Classes="subtle" Content="Clear"
+                                      Command="{Binding ClearConstraintFiltersCommand}"
+                                      ToolTip.Tip="Clear all active immunity and floor constraints" />
+                              <Button x:Name="DraftForFiltersFlyoutButton" Grid.Column="2" Classes="accent" Content="Draft for Filters"
+                                      Command="{Binding RunOptimizationCommand}"
+                                      ToolTip.Tip="Draft builds solving for active filter constraints" />
+                            </Grid>
+                          </StackPanel>
+                        </Flyout>
+                      </Button.Flyout>
+                    </Button>
+                    <TextBlock Grid.Column="4" Classes="muted" VerticalAlignment="Center"
+                               Text="{Binding EconomySummary}"
+                               ToolTip.Tip="{Binding EconomySummary}"
+                               TextTrimming="CharacterEllipsis" />
+                  </Grid>
+
+                  <!-- Active Constraint Chips Strip (visible only when >= 1 constraint is active) -->
+                  <DockPanel IsVisible="{Binding HasActiveConstraints}" LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="8,0,0,0">
+                      <Button x:Name="RedraftForFiltersButton" Classes="accent" Content="Re-Draft for Filters"
+                              Padding="8,2" FontSize="11.5"
+                              Command="{Binding RunOptimizationCommand}"
+                              ToolTip.Tip="Re-run Build Drafter optimizing for these active constraints" />
+                      <Button x:Name="ClearConstraintChipsButton" Classes="subtle" Content="Clear"
+                              Padding="7,2" FontSize="11.5"
+                              Command="{Binding ClearConstraintFiltersCommand}"
+                              ToolTip.Tip="Clear all active constraint filter chips" />
+                    </StackPanel>
+                    <ItemsControl ItemsSource="{Binding ActiveConstraintChips}">
+                      <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                          <WrapPanel Orientation="Horizontal" />
+                        </ItemsPanelTemplate>
+                      </ItemsControl.ItemsPanel>
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="vm:ConstraintChip">
+                          <Border Classes="pill" Margin="0,0,5,2" Padding="7,2">
+                            <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                              <TextBlock Text="{Binding Label}" FontSize="11" FontWeight="Medium" VerticalAlignment="Center" />
+                              <Button Classes="clear-input" Content="✕" FontSize="10" Padding="2,0"
+                                      Command="{Binding $parent[Window].((vm:MainViewModel)DataContext).RemoveConstraintChipCommand}"
+                                      CommandParameter="{Binding Key}"
+                                      ToolTip.Tip="Remove this filter constraint" />
+                            </StackPanel>
+                          </Border>
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                  </DockPanel>
+                </StackPanel>
 
                 <Grid>
                   <DataGrid x:Name="BuildsDataGrid"
@@ -853,14 +964,27 @@
                           </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                       </DataGridTemplateColumn>
-                      <DataGridTemplateColumn Width="Auto" MinWidth="106" SortMemberPath="StatusBadge">
+                      <DataGridTemplateColumn Width="Auto" MinWidth="92" SortMemberPath="ImmunitiesCompact">
                         <DataGridTemplateColumn.Header>
-                          <svc:ColumnHeaderInfo Text="Status" Tip="Sustain uptime and build feasibility checks" />
+                          <svc:ColumnHeaderInfo Text="Immunities" Tip="Verified PoB immunities — hover for exact %" />
                         </DataGridTemplateColumn.Header>
                         <DataGridTemplateColumn.CellTemplate>
                           <DataTemplate x:DataType="models:EvaluatedBuild">
-                            <Border Background="Transparent" Padding="8,0" ToolTip.Tip="{Binding StatusTooltip}">
-                              <TextBlock Text="{Binding StatusBadge}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding ImmunitiesTooltip}">
+                              <TextBlock Text="{Binding ImmunitiesCompact}" FontSize="11.5" FontWeight="SemiBold"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                          </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                      </DataGridTemplateColumn>
+                      <DataGridTemplateColumn Width="Auto" MinWidth="60" SortMemberPath="WarningCount">
+                        <DataGridTemplateColumn.Header>
+                          <svc:ColumnHeaderInfo Text="Health" Tip="Build guardrail status — hover for details" />
+                        </DataGridTemplateColumn.Header>
+                        <DataGridTemplateColumn.CellTemplate>
+                          <DataTemplate x:DataType="models:EvaluatedBuild">
+                            <Border Background="Transparent" Padding="6,0" ToolTip.Tip="{Binding StatusTooltip}">
+                              <TextBlock Text="{Binding HealthBadge}" HorizontalAlignment="Center" FontWeight="SemiBold" VerticalAlignment="Center" />
                             </Border>
                           </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
@@ -880,11 +1004,15 @@
                     </DataGrid.Columns>
                   </DataGrid>
 
-                  <!-- Clean Empty-Filter State Overlay (1-Click Clear Filters) -->
+                  <!-- Clean Empty-Filter State Overlay (1-Click Draft for Filters or Clear Filters) -->
                   <Border Classes="inset" IsVisible="{Binding ShowNoMatchingBuildsEmptyState}"
                           HorizontalAlignment="Center" VerticalAlignment="Center" Padding="18,12">
-                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                       <TextBlock Classes="muted" Text="No drafted builds match your active filters." VerticalAlignment="Center" />
+                      <Button x:Name="DraftMatchingFiltersEmptyButton" Classes="accent" Content="Draft for Filters"
+                              IsVisible="{Binding HasActiveConstraints}"
+                              Command="{Binding RunOptimizationCommand}"
+                              ToolTip.Tip="Re-run drafter solving for active constraints" />
                       <Button x:Name="ResetBuildFiltersButton" Classes="subtle" Content="Clear Filters"
                               Command="{Binding ResetBuildFiltersCommand}"
                               ToolTip.Tip="Reset all active build table filters" />

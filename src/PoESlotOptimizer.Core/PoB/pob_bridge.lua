@@ -882,10 +882,10 @@ local function isDisallowedSupportGem(gem, ge)
     -- Exclude delivery-converting proxy supports (Spell Totem, Trap Support, Mine Support, Trigger/Cast*, Minion, Aura/Blessing/Vaal)
     -- while ALLOWING pure modifier supports that only link to already-native Trap/Mine/Totem/Slam skills
     -- (e.g. Trap and Mine Damage, Charged Traps/Mines, Cluster Traps, Swift Assembly, Minefield, Multiple Totems, Focused Ballista, Overexertion)!
-    if gt.trigger or gt.minion or gt.vaal or gt.blessing or gt.aura then
+    if gt.trigger or gt.vaal or gt.blessing or gt.aura then
         return true
     end
-    if st[SkillType.Triggered] or st[SkillType.InbuiltTrigger] or st[SkillType.Minion] then
+    if st[SkillType.Triggered] or st[SkillType.InbuiltTrigger] then
         return true
     end
     -- Note: PoB stores ge.addSkillTypes as an ARRAY of SkillType ints, not a hash set!
@@ -954,10 +954,11 @@ local function handleCatalog()
                 local isGuard = st[SkillType.Guard] == true
                 local isWarcry = st[SkillType.Warcry] == true
                 local isMinion = st[SkillType.Minion] == true and not isAttack
-                local isTravel = st[SkillType.Travel] == true and not isDamage
+                local isDamagingMinion = isMinion and (st[SkillType.CreatesMinion] == true or (type(ge.minionList) == "table" and #ge.minionList > 0))
+                local isTravel = st[SkillType.Travel] == true and not isDamage and not isDamagingMinion
                 local isRetal = (SkillType.Retaliation and st[SkillType.Retaliation] == true) or false
 
-                if (isAttack or isSpell) and isDamage and not isPureBuffAura and not isCurse and not isGuard and not isWarcry and not isTravel and not seenSkill[gem.name] then
+                if (isAttack or isSpell) and (isDamage or isDamagingMinion) and not isPureBuffAura and not isCurse and not isGuard and not isWarcry and not isTravel and not seenSkill[gem.name] then
                     seenSkill[gem.name] = true
                     local weapons = {}
                     if ge.weaponTypes then
@@ -2798,6 +2799,36 @@ fastCalcOutput = function(override, computeFullDps)
         end
     end
 
+    -- Generic Little's Law steady-state active instance count (zero hardcoded skill names!):
+    -- Uses PoB's own ActiveTotemLimit, BrandsAttachedLimit, and ActiveMinionLimit bounded by
+    -- steady-state deploy rate * duration so native totems, ballistas, brands, and minions
+    -- report honest multi-instance FullDPS matching PoB's Skills tab Count field.
+    if not IMPORTED_MODE and ms and msSrc and msFlags and (tonumber(msSrc.count) or 1) <= 1 then
+        local steadyCount = 1
+        if msFlags.totem then
+            local lim = math.floor(tonumber(out.ActiveTotemLimit) or 1)
+            if lim > 1 then
+                local dur = tonumber(out.Duration) or 8.0
+                local rate = tonumber(out.Speed) or 1.5
+                steadyCount = (dur > 0) and math.max(1, math.min(lim, math.floor(rate * dur))) or lim
+            end
+        elseif msFlags.brand then
+            local attLim = math.max(1, math.floor(tonumber(ms.skillModList and ms.skillModList:Sum("BASE", ms.skillCfg, "BrandsAttachedLimit")) or 1))
+            if attLim > 1 then steadyCount = attLim end
+        elseif msFlags.minion then
+            local lim = math.floor(tonumber(out.ActiveMinionLimit) or 1)
+            if lim > 1 then
+                local dur = tonumber(out.Duration) or 0
+                local rate = tonumber(out.Speed) or 1.5
+                steadyCount = (dur > 0) and math.max(1, math.min(lim, math.floor(rate * dur * 0.85))) or lim
+            end
+        end
+        if steadyCount > 1 then
+            msSrc.count = steadyCount
+            computeFullDps = true
+        end
+    end
+
     if computeFullDps then
         local fullDPS = calcs.calcFullDPS(build, "CALCULATOR", override or {}, {
             cachedPlayerDB = cachedPlayerDB,
@@ -2819,7 +2850,8 @@ local function extractMetrics(out, env)
     local cold = tonumber(out.ColdResist) or 0
     local light = tonumber(out.LightningResist) or 0
     local fullDps = tonumber(out.FullDPS) or 0
-    local singleDps = tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 0
+    local minionDps = (out.Minion and (tonumber(out.Minion.CombinedDPS) or tonumber(out.Minion.TotalDPS))) or 0
+    local singleDps = math.max(tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 0, minionDps)
     local effectiveCombined = fullDps > singleDps and fullDps or singleDps
 
     local breakdown = {}
@@ -2911,6 +2943,19 @@ local function extractMetrics(out, env)
         EsRecoup = tonumber(out.EnergyShieldRecoup) or 0,
         MovementSpeedMod = tonumber(out.EffectiveMovementSpeedMod) or tonumber(out.MovementSpeedMod) or 1.0,
         ActiveBrandLimit = tonumber(out.ActiveBrandLimit) or 0,
+        ActiveTotemLimit = tonumber(out.ActiveTotemLimit) or 0,
+        ActiveTrapLimit = tonumber(out.ActiveTrapLimit) or 0,
+        ActiveMineLimit = tonumber(out.ActiveMineLimit) or 0,
+        ActiveMinionLimit = tonumber(out.ActiveMinionLimit) or 0,
+        MinionCombinedDps = (out.Minion and (tonumber(out.Minion.CombinedDPS) or tonumber(out.Minion.TotalDPS))) or 0,
+        FreezeAvoidChance = tonumber(out.FreezeAvoidChance) or 0,
+        ShockAvoidChance = tonumber(out.ShockAvoidChance) or 0,
+        IgniteAvoidChance = tonumber(out.IgniteAvoidChance) or 0,
+        ChillAvoidChance = tonumber(out.ChillAvoidChance) or 0,
+        StunAvoidChance = tonumber(out.StunAvoidChance) or 0,
+        CorruptedBloodImmune = out.CorruptedBloodImmunity == true,
+        BleedAvoidChance = tonumber(out.BleedAvoidChance) or 0,
+        PoisonAvoidChance = tonumber(out.PoisonAvoidChance) or 0,
         BrandAttachmentRange = tonumber(out.BrandAttachmentRangeMetre) or 0,
         Str = tonumber(out.Str) or 0,
         Dex = tonumber(out.Dex) or 0,
@@ -4898,16 +4943,36 @@ local function handleSkillBaseProfile(req)
         end
     end
 
-    -- Extract unscaled base average hit per damage channel from PoB output.
-    -- In CALCULATOR mode, PoB populates out[DamageType.."HitAverage"] (and out.MainHand[DamageType.."HitAverage"] for attacks),
-    -- NOT out.PhysicalMin/Max (which are CALCS-mode only!). These are non-crit hit averages already scaled by baseInc.
+    local isAttack = (mainSkill.skillFlags and mainSkill.skillFlags.attack) == true
+    local isSpell = (mainSkill.skillFlags and mainSkill.skillFlags.spell) == true
+    local isMelee = (mainSkill.skillFlags and mainSkill.skillFlags.melee) == true
+    local isProj = (mainSkill.skillFlags and mainSkill.skillFlags.projectile) == true
+    local isArea = (mainSkill.skillFlags and mainSkill.skillFlags.area) == true
+    local isMinion = (mainSkill.skillFlags and mainSkill.skillFlags.minion) == true
+        or (mainSkill.skillTypes and SkillType.Minion and mainSkill.skillTypes[SkillType.Minion] == true and not isAttack)
+    local isDoT = (mainSkill.skillTypes and mainSkill.skillTypes[SkillType.DamageOverTime]) == true
+    local minionActiveSk = (isMinion and mainSkill.minion and mainSkill.minion.mainSkill) or nil
+    if minionActiveSk then
+        local msf = minionActiveSk.skillFlags or {}
+        isAttack = msf.attack == true
+        isSpell = msf.spell == true
+        isMelee = msf.melee == true
+        isProj = msf.projectile == true
+        isArea = msf.area == true
+    end
+    local cfgSrc = minionActiveSk or mainSkill
+    local skillModFlags = toU32((cfgSrc.skillCfg and cfgSrc.skillCfg.flags) or 0)
+    local skillKwFlags = toU32((cfgSrc.skillCfg and cfgSrc.skillCfg.keywordFlags) or 0)
+
+    -- Two-actor fiber support: for minion skills, project hit channels, speed, crit, and DPS from out.Minion!
     local b = req.Baseline or {}
-    local baseInc = 1.0 + (b.BaselineIncDamagePct or 250) / 100.0
-    local critC = (tonumber(out.CritChance) or 0) / 100.0
+    local baseInc = isMinion and 1.0 or (1.0 + (b.BaselineIncDamagePct or 250) / 100.0)
+    local actorOut = (isMinion and type(out.Minion) == "table") and out.Minion or out
+    local critC = (tonumber(actorOut.CritChance) or tonumber(out.CritChance) or 0) / 100.0
     local norm = math.max(0.1, baseInc)
 
-    local hitSrc = (out.PhysicalHitAverage or out.FireHitAverage or out.ColdHitAverage or out.LightningHitAverage or out.ChaosHitAverage)
-        and out or (out.MainHand or out)
+    local hitSrc = (actorOut.PhysicalHitAverage or actorOut.FireHitAverage or actorOut.ColdHitAverage or actorOut.LightningHitAverage or actorOut.ChaosHitAverage)
+        and actorOut or (actorOut.MainHand or actorOut)
 
     local physHit  = (tonumber(hitSrc.PhysicalHitAverage)  or 0) / norm
     local fireHit  = (tonumber(hitSrc.FireHitAverage)      or 0) / norm
@@ -4920,14 +4985,6 @@ local function handleSkillBaseProfile(req)
     local addedEff = (gel and gel.damageEffectiveness)
         or (mainSkill.skillData and mainSkill.skillData.damageEffectiveness)
         or 1.0
-    local isAttack = (mainSkill.skillFlags and mainSkill.skillFlags.attack) == true
-    local isSpell = (mainSkill.skillFlags and mainSkill.skillFlags.spell) == true
-    local isMelee = (mainSkill.skillFlags and mainSkill.skillFlags.melee) == true
-    local isProj = (mainSkill.skillFlags and mainSkill.skillFlags.projectile) == true
-    local isArea = (mainSkill.skillFlags and mainSkill.skillFlags.area) == true
-    local isDoT = (mainSkill.skillTypes and mainSkill.skillTypes[SkillType.DamageOverTime]) == true
-    local skillModFlags = toU32((mainSkill.skillCfg and mainSkill.skillCfg.flags) or 0)
-    local skillKwFlags = toU32((mainSkill.skillCfg and mainSkill.skillCfg.keywordFlags) or 0)
 
     local skillTypesArr = {}
     if mainSkill.skillTypes then
@@ -4963,47 +5020,80 @@ local function handleSkillBaseProfile(req)
     end
 
     local isRetal = (mainSkill.skillTypes and SkillType.Retaliation and mainSkill.skillTypes[SkillType.Retaliation]) == true
-    local baseSpeed = (tonumber(out.Speed) or 1.0) / (1.0 + (b.BaselineIncSpeedPct or 40) / 100.0)
-    local baseCrit = critC / math.max(1.0, 1.0 + (b.BaselineIncCritPct or 200) / 100.0)
-    local baseCombDps = tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 0
+    local baseSpeed = isMinion
+        and (tonumber(actorOut.Speed) or tonumber(out.Speed) or 1.0)
+        or ((tonumber(out.Speed) or 1.0) / (1.0 + (b.BaselineIncSpeedPct or 40) / 100.0))
+    local baseCrit = isMinion
+        and critC
+        or (critC / math.max(1.0, 1.0 + (b.BaselineIncCritPct or 200) / 100.0))
+    local minionCombDps = (type(out.Minion) == "table" and (tonumber(out.Minion.CombinedDPS) or tonumber(out.Minion.TotalDPS))) or 0
+    local baseCombDps = math.max(tonumber(out.FullDPS) or 0, tonumber(out.CombinedDPS) or tonumber(out.TotalDPS) or 0, minionCombDps)
 
     -- Self-aware skill-intrinsic Jacobian probe (zero hardcoding!):
-    -- Measures exact dimensionless log-log elasticity d(ln DPS) / d(ln Stat) for core character resources & attributes.
-    -- Automatically discovers Life->DPS (Blood Sacrament, RF, Dark Pact, Forbidden Rite), ES->DPS, Mana->DPS (Manabond),
-    -- Armour/Evasion->DPS, and Attribute->DPS for any current or future PoE skill!
+    -- Measures exact dimensionless log-log elasticity d(ln DPS) / d(ln Stat) for core character resources & attributes
+    -- (and actor-tagged Minion:* elasticities on the two-actor minion fiber!).
     local statElasticities = {}
     if baseCombDps > 10 then
         local calcs = build.calcsTab and build.calcsTab.calcs
         if calcs then
-            local logBaseDps = math.log(baseCombDps)
-            local probeAxes = {
-                { "Life",         "Life",         "BASE", 500,  tonumber(out.Life) or 0 },
-                { "EnergyShield", "EnergyShield", "BASE", 500,  tonumber(out.EnergyShield) or 0 },
-                { "Mana",         "Mana",         "BASE", 400,  tonumber(out.Mana) or 0 },
-                { "Armour",       "Armour",       "BASE", 2000, tonumber(out.Armour) or 0 },
-                { "Evasion",      "Evasion",      "BASE", 2000, tonumber(out.Evasion) or 0 },
-                { "Str",          "Str",          "BASE", 120,  tonumber(out.Str) or 0 },
-                { "Dex",          "Dex",          "BASE", 120,  tonumber(out.Dex) or 0 },
-                { "Int",          "Int",          "BASE", 120,  tonumber(out.Int) or 0 },
-            }
-            for _, pa in ipairs(probeAxes) do
-                local key, mName, mType, delta, baseStat = pa[1], pa[2], pa[3], pa[4], pa[5]
-                local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR")
-                if okP and envP and envP.player and envP.player.modDB then
-                    envP.player.modDB:NewMod(mName, mType, delta, "SkillElasticityProbe")
-                    local okRun = pcall(calcs.perform, envP)
-                    if okRun and envP.player.output then
-                        local outP = envP.player.output
-                        local dpsP = tonumber(outP.CombinedDPS) or tonumber(outP.TotalDPS) or 0
-                        local statP = tonumber(outP[key]) or 0
-                        if dpsP > 10 and statP > baseStat + 1 then
-                            local effBase = math.max(baseStat, 100.0)
-                            local dLogDps = math.log(dpsP) - logBaseDps
-                            local dLogStat = math.log(math.max(statP, effBase + 1.0) / effBase)
-                            if dLogStat > 0.01 then
-                                local elas = dLogDps / dLogStat
+            local singleBaseDps = isMinion and math.max(10.0, minionCombDps > 0 and minionCombDps or baseCombDps) or baseCombDps
+            local logBaseDps = math.log(singleBaseDps)
+            if isMinion then
+                local minionProbes = {
+                    { "MinionDamage", "Damage", "INC", 100 },
+                    { "MinionSpeed",  "Speed",  "INC", 50  },
+                    { "MinionLife",   "Life",   "INC", 100 },
+                }
+                for _, mp in ipairs(minionProbes) do
+                    local key, mName, mType, delta = mp[1], mp[2], mp[3], mp[4]
+                    local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR")
+                    if okP and envP and envP.player and envP.player.modDB and modLib and modLib.createMod then
+                        envP.player.modDB:NewMod("MinionModifier", "LIST", { mod = modLib.createMod(mName, mType, delta, "SkillElasticityProbe") }, "SkillElasticityProbe")
+                        local okRun = pcall(calcs.perform, envP)
+                        if okRun and envP.player.output then
+                            local outP = envP.player.output
+                            local dpsP = (type(outP.Minion) == "table" and (tonumber(outP.Minion.CombinedDPS) or tonumber(outP.Minion.TotalDPS))) or tonumber(outP.CombinedDPS) or 0
+                            if dpsP > 10 then
+                                local dLogDps = math.log(dpsP) - logBaseDps
+                                local dLogStat = math.log(1.0 + delta / 100.0)
+                                local elas = dLogDps / math.max(0.05, dLogStat)
                                 if elas > 0.04 or elas < -0.04 then
                                     statElasticities[key] = math.max(-2.0, math.min(3.0, elas))
+                                end
+                            end
+                        end
+                    end
+                end
+            else
+                local probeAxes = {
+                    { "Life",         "Life",         "BASE", 500,  tonumber(out.Life) or 0 },
+                    { "EnergyShield", "EnergyShield", "BASE", 500,  tonumber(out.EnergyShield) or 0 },
+                    { "Mana",         "Mana",         "BASE", 400,  tonumber(out.Mana) or 0 },
+                    { "Armour",       "Armour",       "BASE", 2000, tonumber(out.Armour) or 0 },
+                    { "Evasion",      "Evasion",      "BASE", 2000, tonumber(out.Evasion) or 0 },
+                    { "Str",          "Str",          "BASE", 120,  tonumber(out.Str) or 0 },
+                    { "Dex",          "Dex",          "BASE", 120,  tonumber(out.Dex) or 0 },
+                    { "Int",          "Int",          "BASE", 120,  tonumber(out.Int) or 0 },
+                }
+                for _, pa in ipairs(probeAxes) do
+                    local key, mName, mType, delta, baseStat = pa[1], pa[2], pa[3], pa[4], pa[5]
+                    local okP, envP = pcall(calcs.initEnv, build, "CALCULATOR")
+                    if okP and envP and envP.player and envP.player.modDB then
+                        envP.player.modDB:NewMod(mName, mType, delta, "SkillElasticityProbe")
+                        local okRun = pcall(calcs.perform, envP)
+                        if okRun and envP.player.output then
+                            local outP = envP.player.output
+                            local dpsP = tonumber(outP.CombinedDPS) or tonumber(outP.TotalDPS) or 0
+                            local statP = tonumber(outP[key]) or 0
+                            if dpsP > 10 and statP > baseStat + 1 then
+                                local effBase = math.max(baseStat, 100.0)
+                                local dLogDps = math.log(dpsP) - logBaseDps
+                                local dLogStat = math.log(math.max(statP, effBase + 1.0) / effBase)
+                                if dLogStat > 0.01 then
+                                    local elas = dLogDps / dLogStat
+                                    if elas > 0.04 or elas < -0.04 then
+                                        statElasticities[key] = math.max(-2.0, math.min(3.0, elas))
+                                    end
                                 end
                             end
                         end
@@ -5024,6 +5114,7 @@ local function handleSkillBaseProfile(req)
         IsProjectile = isProj,
         IsArea = isArea,
         IsDoT = isDoT,
+        IsMinion = isMinion,
         IsRetaliation = isRetal,
         GrantedByUniqueName = req.GrantedByUniqueName or "",
         GrantedSkillId = req.GrantedSkillId or "",
@@ -5244,16 +5335,26 @@ local function handleExportAlgebraicIR()
         for i = 1, #ml do
             local mod = ml[i]
             if type(mod) == "table" and type(mod.name) == "string" and mod.name ~= "" then
-                local op = OP_MAP[mod.type or ""]
+                -- Two-actor fiber unwrap: project MinionModifier nested mods onto actor-tagged "Minion:<Stat>" atoms!
+                local effName = mod.name
+                local effMod = mod
+                if mod.name == "MinionModifier" and type(mod.value) == "table" and type(mod.value.mod) == "table" then
+                    local innerM = mod.value.mod
+                    if type(innerM.name) == "string" and innerM.name ~= "" and OP_MAP[innerM.type or ""] ~= nil then
+                        effName = "Minion:" .. innerM.name
+                        effMod = innerM
+                    end
+                end
+                local op = OP_MAP[effMod.type or ""]
                 if op ~= nil then
                     local val = 0
                     if op == 3 then -- FLAG
-                        val = (mod.value == false) and 0 or 1
-                    elseif type(mod.value) == "number" then
-                        val = mod.value
-                    elseif type(mod.value) == "table" and type(mod.value.mod) == "table" then
+                        val = (effMod.value == false) and 0 or 1
+                    elseif type(effMod.value) == "number" then
+                        val = effMod.value
+                    elseif type(effMod.value) == "table" and type(effMod.value.mod) == "table" then
                         -- Nested LIST mod (e.g., ExtraSupport, SkillData, GrantedSkill)
-                        local inner = mod.value.mod
+                        local inner = effMod.value.mod
                         if type(inner.name) == "string" and type(inner.value) == "number" then
                             val = inner.value
                         end
@@ -5336,11 +5437,11 @@ local function handleExportAlgebraicIR()
                             if type(hint) == "string" then srcTag = hint end
                         end
                         table.insert(atoms, {
-                            S = internStat(mod.name),
+                            S = internStat(effName),
                             O = op,
                             V = val,
-                            F = toU32(mod.flags or 0),
-                            K = toU32(mod.keywordFlags or 0),
+                            F = toU32(effMod.flags or 0),
+                            K = toU32(effMod.keywordFlags or 0),
                             C = cKind,
                             T = internTag(srcTag),
                             D = divisor,

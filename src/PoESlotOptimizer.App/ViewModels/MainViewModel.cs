@@ -10,6 +10,8 @@ using PoESlotOptimizer.Core.PoB;
 
 namespace PoESlotOptimizer.App.ViewModels;
 
+public sealed record ConstraintChip(string Key, string Label);
+
 public partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly EconomyRepository _economyRepo;
@@ -212,8 +214,208 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // -------------------------------------------------------------------------
     // Optimization Controls & Results (decimal? for Avalonia 11 NumericUpDown!)
     // -------------------------------------------------------------------------
-    public ObservableCollection<string> Archetypes { get; } = new(["All", "Attack (Melee)", "Attack (Proj)", "Attack", "Spell", "Spell (DoT)"]);
+    public ObservableCollection<string> Archetypes { get; } = new(["All", "Attack (Melee)", "Attack (Proj)", "Attack", "Spell", "Spell (DoT)", "Minion"]);
     [ObservableProperty] private string _selectedArchetype = "All";
+
+    // -------------------------------------------------------------------------
+    // Faceted Table & Lagrangian Draft Constraints (v0.38.0)
+    // -------------------------------------------------------------------------
+    public ObservableCollection<ConstraintChip> ActiveConstraintChips { get; } = new();
+
+    public ObservableCollection<string> MinDpsOptions { get; } = new(["Any DPS", "1M+ DPS", "5M+ DPS", "10M+ DPS", "20M+ DPS", "50M+ DPS"]);
+    public ObservableCollection<string> MinEhpOptions { get; } = new(["Any eHP", "25k+ eHP", "50k+ eHP", "100k+ eHP", "200k+ eHP"]);
+    public ObservableCollection<string> MinPhysHitOptions { get; } = new(["Any Phys Hit", "10k+ Phys", "15k+ Phys", "25k+ Phys", "40k+ Phys"]);
+
+    [ObservableProperty] private string _selectedMinDpsOption = "Any DPS";
+    [ObservableProperty] private string _selectedMinEhpOption = "Any eHP";
+    [ObservableProperty] private string _selectedMinPhysHitOption = "Any Phys Hit";
+    [ObservableProperty] private bool _filterFreezeImmune;
+    [ObservableProperty] private bool _filterShockImmune;
+    [ObservableProperty] private bool _filterIgniteImmune;
+    [ObservableProperty] private bool _filterStunImmune;
+    [ObservableProperty] private bool _filterCorruptedBloodImmune;
+    [ObservableProperty] private bool _filterBleedImmune;
+    [ObservableProperty] private bool _filterPoisonImmune;
+    [ObservableProperty] private bool _filterSpellSuppressCap;
+    [ObservableProperty] private bool _filterCappedRes;
+    [ObservableProperty] private bool _filterChaosResPositive;
+    [ObservableProperty] private bool _applyConstraintsToDraft = true;
+
+    private bool _suppressConstraintRefresh;
+
+    public bool FilterFullEleAilmentImmune
+    {
+        get => FilterFreezeImmune && FilterShockImmune && FilterIgniteImmune;
+        set
+        {
+            if (FilterFreezeImmune == value && FilterShockImmune == value && FilterIgniteImmune == value) return;
+            _suppressConstraintRefresh = true;
+            try
+            {
+                FilterFreezeImmune = value;
+                FilterShockImmune = value;
+                FilterIgniteImmune = value;
+            }
+            finally
+            {
+                _suppressConstraintRefresh = false;
+            }
+            OnPropertyChanged(nameof(FilterFullEleAilmentImmune));
+            OnConstraintsChanged();
+        }
+    }
+
+    public bool HasActiveConstraints => ActiveConstraintChips.Count > 0;
+    public string ConstraintsButtonLabel => ActiveConstraintChips.Count > 0 ? $"Immunities & Caps ({ActiveConstraintChips.Count}) ▾" : "Immunities & Caps ▾";
+
+    partial void OnSelectedMinDpsOptionChanged(string value) => OnConstraintsChanged();
+    partial void OnSelectedMinEhpOptionChanged(string value) => OnConstraintsChanged();
+    partial void OnSelectedMinPhysHitOptionChanged(string value) => OnConstraintsChanged();
+    partial void OnFilterFreezeImmuneChanged(bool value) { OnPropertyChanged(nameof(FilterFullEleAilmentImmune)); OnConstraintsChanged(); }
+    partial void OnFilterShockImmuneChanged(bool value) { OnPropertyChanged(nameof(FilterFullEleAilmentImmune)); OnConstraintsChanged(); }
+    partial void OnFilterIgniteImmuneChanged(bool value) { OnPropertyChanged(nameof(FilterFullEleAilmentImmune)); OnConstraintsChanged(); }
+    partial void OnFilterStunImmuneChanged(bool value) => OnConstraintsChanged();
+    partial void OnFilterCorruptedBloodImmuneChanged(bool value) => OnConstraintsChanged();
+    partial void OnFilterBleedImmuneChanged(bool value) => OnConstraintsChanged();
+    partial void OnFilterPoisonImmuneChanged(bool value) => OnConstraintsChanged();
+    partial void OnFilterSpellSuppressCapChanged(bool value) => OnConstraintsChanged();
+    partial void OnFilterCappedResChanged(bool value) => OnConstraintsChanged();
+    partial void OnFilterChaosResPositiveChanged(bool value) => OnConstraintsChanged();
+
+    private static double? ParseMinDpsOption(string? s) => s switch
+    {
+        "1M+ DPS" => 1_000_000.0,
+        "5M+ DPS" => 5_000_000.0,
+        "10M+ DPS" => 10_000_000.0,
+        "20M+ DPS" => 20_000_000.0,
+        "50M+ DPS" => 50_000_000.0,
+        _ => null
+    };
+
+    private static double? ParseMinEhpOption(string? s) => s switch
+    {
+        "25k+ eHP" => 25_000.0,
+        "50k+ eHP" => 50_000.0,
+        "100k+ eHP" => 100_000.0,
+        "200k+ eHP" => 200_000.0,
+        _ => null
+    };
+
+    private static double? ParseMinPhysHitOption(string? s) => s switch
+    {
+        "10k+ Phys" => 10_000.0,
+        "15k+ Phys" => 15_000.0,
+        "25k+ Phys" => 25_000.0,
+        "40k+ Phys" => 40_000.0,
+        _ => null
+    };
+
+    public BuildConstraints BuildCurrentConstraints() => new()
+    {
+        MinDps = ParseMinDpsOption(SelectedMinDpsOption),
+        MinEhp = ParseMinEhpOption(SelectedMinEhpOption),
+        MinPhysMaxHit = ParseMinPhysHitOption(SelectedMinPhysHitOption),
+        RequireFreezeImmune = FilterFreezeImmune,
+        RequireShockImmune = FilterShockImmune,
+        RequireIgniteImmune = FilterIgniteImmune,
+        RequireStunImmune = FilterStunImmune,
+        RequireCorruptedBloodImmune = FilterCorruptedBloodImmune,
+        RequireBleedImmune = FilterBleedImmune,
+        RequirePoisonImmune = FilterPoisonImmune,
+        RequireSpellSuppressCap = FilterSpellSuppressCap,
+        RequireCappedRes = FilterCappedRes,
+        RequireChaosResPositive = FilterChaosResPositive,
+        ApplyToNextDraft = ApplyConstraintsToDraft
+    };
+
+    private void RebuildConstraintChips()
+    {
+        ActiveConstraintChips.Clear();
+        if (ParseMinDpsOption(SelectedMinDpsOption) is not null)
+            ActiveConstraintChips.Add(new("MinDps", SelectedMinDpsOption));
+        if (ParseMinEhpOption(SelectedMinEhpOption) is not null)
+            ActiveConstraintChips.Add(new("MinEhp", SelectedMinEhpOption));
+        if (ParseMinPhysHitOption(SelectedMinPhysHitOption) is not null)
+            ActiveConstraintChips.Add(new("MinPhys", SelectedMinPhysHitOption));
+
+        if (FilterFullEleAilmentImmune)
+        {
+            ActiveConstraintChips.Add(new("FullEle", "Full Ele Immune"));
+        }
+        else
+        {
+            if (FilterFreezeImmune) ActiveConstraintChips.Add(new("Freeze", "Freeze Immune"));
+            if (FilterShockImmune) ActiveConstraintChips.Add(new("Shock", "Shock Immune"));
+            if (FilterIgniteImmune) ActiveConstraintChips.Add(new("Ignite", "Ignite Immune"));
+        }
+        if (FilterStunImmune) ActiveConstraintChips.Add(new("Stun", "Stun Immune"));
+        if (FilterCorruptedBloodImmune) ActiveConstraintChips.Add(new("CB", "CB Immune"));
+        if (FilterBleedImmune) ActiveConstraintChips.Add(new("Bleed", "Bleed Immune"));
+        if (FilterPoisonImmune) ActiveConstraintChips.Add(new("Poison", "Poison Immune"));
+        if (FilterSpellSuppressCap) ActiveConstraintChips.Add(new("Suppress", "100% Suppress"));
+        if (FilterCappedRes) ActiveConstraintChips.Add(new("Res", "Capped Res"));
+        if (FilterChaosResPositive) ActiveConstraintChips.Add(new("Chaos", "Chaos ≥0% / CI"));
+
+        OnPropertyChanged(nameof(HasActiveConstraints));
+        OnPropertyChanged(nameof(ConstraintsButtonLabel));
+    }
+
+    private void OnConstraintsChanged()
+    {
+        if (_suppressConstraintRefresh) return;
+        RebuildConstraintChips();
+        ApplyBuildFilters();
+    }
+
+    [RelayCommand]
+    private void RemoveConstraintChip(string? key)
+    {
+        switch (key)
+        {
+            case "MinDps": SelectedMinDpsOption = "Any DPS"; break;
+            case "MinEhp": SelectedMinEhpOption = "Any eHP"; break;
+            case "MinPhys": SelectedMinPhysHitOption = "Any Phys Hit"; break;
+            case "FullEle": FilterFullEleAilmentImmune = false; break;
+            case "Freeze": FilterFreezeImmune = false; break;
+            case "Shock": FilterShockImmune = false; break;
+            case "Ignite": FilterIgniteImmune = false; break;
+            case "Stun": FilterStunImmune = false; break;
+            case "CB": FilterCorruptedBloodImmune = false; break;
+            case "Bleed": FilterBleedImmune = false; break;
+            case "Poison": FilterPoisonImmune = false; break;
+            case "Suppress": FilterSpellSuppressCap = false; break;
+            case "Res": FilterCappedRes = false; break;
+            case "Chaos": FilterChaosResPositive = false; break;
+        }
+    }
+
+    [RelayCommand]
+    private void ClearConstraintFilters()
+    {
+        _suppressConstraintRefresh = true;
+        try
+        {
+            SelectedMinDpsOption = "Any DPS";
+            SelectedMinEhpOption = "Any eHP";
+            SelectedMinPhysHitOption = "Any Phys Hit";
+            FilterFreezeImmune = false;
+            FilterShockImmune = false;
+            FilterIgniteImmune = false;
+            FilterStunImmune = false;
+            FilterCorruptedBloodImmune = false;
+            FilterBleedImmune = false;
+            FilterPoisonImmune = false;
+            FilterSpellSuppressCap = false;
+            FilterCappedRes = false;
+            FilterChaosResPositive = false;
+        }
+        finally
+        {
+            _suppressConstraintRefresh = false;
+        }
+        OnPropertyChanged(nameof(FilterFullEleAilmentImmune));
+        OnConstraintsChanged();
+    }
     public ObservableCollection<string> ChartAxisModes { get; } = new([
         "All-Rounder",
         "Chill Mapper",
@@ -354,7 +556,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         || !string.Equals(SelectedArchetype, "All", StringComparison.OrdinalIgnoreCase)
         || ParetoOnly
         || UseMaxBudget
-        || OneButtonOnly;
+        || OneButtonOnly
+        || HasActiveConstraints;
     public bool ShowNoMatchingBuildsEmptyState => _allBuilds.Count > 0 && FilteredBuilds.Count == 0;
     public string UnifiedOptimizeButtonText =>
         HasImportedCharacter ? "Optimize Build"
@@ -1941,6 +2144,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ParetoOnly = false;
         UseMaxBudget = false;
         OneButtonOnly = false;
+        ClearConstraintFilters();
         CommitSkillFilterNow();
     }
 
@@ -2160,6 +2364,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ImportedUseTwoHand = _importedCharacter?.UseTwoHandBaseline ?? false,
             RareSlotOpportunityTaxPct = (double)(SlotTaxPct ?? 5.0m),
             UncappedResistTaxPerPct = (double)(ResistTaxPerPct ?? 0.25m),
+            Constraints = BuildCurrentConstraints(),
             Baseline = new BaselineConfig
             {
                 CharacterLevel = _importedCharacter?.Level ?? 90,
@@ -2199,10 +2404,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
             q = q.Where(b => b.Archetype.StartsWith(SelectedArchetype, StringComparison.OrdinalIgnoreCase));
         }
 
-        // Recompute Efficient / Pareto Frontier dynamically for the active slice and axis mode
+        var activeConstraints = BuildCurrentConstraints();
+        if (activeConstraints.HasAny)
+        {
+            q = q.Where(activeConstraints.Matches);
+        }
+
+        // Recompute Efficient / Pareto Frontier dynamically for the active constrained slice and axis mode
         var mode = ActiveFrontierAxisMode;
         var sliced = q.ToList();
-        SlotOptimizerEngine.MarkParetoFrontier(sliced, mode);
+        SlotOptimizerEngine.MarkParetoFrontier(sliced, mode, activeConstraints);
 
         IEnumerable<EvaluatedBuild> display = ParetoOnly
             ? sliced.Where(b => b.IsParetoOptimal)
