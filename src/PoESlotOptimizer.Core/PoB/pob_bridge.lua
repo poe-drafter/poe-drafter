@@ -6092,6 +6092,36 @@ local function handleExportAlgebraicIR()
         end
     end
 
+    -- 3b. Native PoB Cluster Jewel Notables (tree.clusterNodeMap) — ZERO hardcoded names!
+    if tree and type(tree.clusterNodeMap) == "table" then
+        local seenCluster = {}
+        for cName, cNode in pairs(tree.clusterNodeMap) do
+            if type(cNode) == "table" and cNode.type == "Notable" and cNode.name and not seenCluster[cNode.name] then
+                seenCluster[cNode.name] = true
+                local atoms = extractAtomsFromModList(cNode.modList)
+                if #atoms > 0 then
+                    table.insert(entities, {
+                        Id = "cluster:" .. tostring(cNode.name),
+                        Name = cNode.name,
+                        Kind = "ClusterNotable",
+                        SubKind = "Notable",
+                        Slot = "Jewel",
+                        Group = "ClusterJewel",
+                        Tier = 0,
+                        NodeId = tonumber(cNode.id) or 0,
+                        RawLine = cNode.sd and table.concat(cNode.sd, " | ") or "",
+                        WeaponTypes = {},
+                        SkillTypes = {},
+                        RequireSkillTypes = {},
+                        ExcludeSkillTypes = {},
+                        AddSkillTypes = {},
+                        Atoms = atoms
+                    })
+                end
+            end
+        end
+    end
+
     -- 4. Native PoB Eldritch Implicits (ModEldritch.lua) — Tier 3 & Tier 4 legal armour slots, ZERO hardcoded strings!
     local ELDRITCH_SLOT_MAP = {
         body_armour = "Body Armour",

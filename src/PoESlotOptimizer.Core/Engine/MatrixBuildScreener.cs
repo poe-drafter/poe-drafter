@@ -1,3 +1,4 @@
+using PoESlotOptimizer.Core.Algebra;
 using PoESlotOptimizer.Core.Models;
 
 namespace PoESlotOptimizer.Core.Engine;
@@ -685,7 +686,8 @@ public static class MatrixBuildScreener
         Dictionary<string, UniqueItemInfo>? pinnedSeedUniques = null,
         SurrogatePosterior? posterior = null,
         double ucbBeta = 0.0,
-        int beamWidth = 4)
+        int beamWidth = 4,
+        FunctorEngine? functorEngine = null)
     {
         bool allowAwakened = !settings.ExcludeAwakenedGems && tierBudgetChaos >= divRate * 1.5;
         bool hasPinnedSeed = pinnedSeedUniques is { Count: > 0 };
@@ -862,13 +864,15 @@ public static class MatrixBuildScreener
 
                         if (!affectsSocketTopology)
                         {
-                            if (!domain.UniqueGlobalFeatures.TryGetValue(u.Name, out var ugv)) continue;
+                            bool hasDirectVec = domain.UniqueGlobalFeatures.TryGetValue(u.Name, out var ugv);
+                            double indirectPrior = functorEngine?.ComputeIndirectPriorMultiplier(u.Name, skill) ?? 1.0;
+                            if (!hasDirectVec && indirectPrior <= 1.01) continue;
                             var tv = curBaseVec;
-                            tv.AddInPlace(in ugv);
+                            if (hasDirectVec) tv.AddInPlace(in ugv);
                             var (fastDps, fastReg) = EvaluateVector(skill, in tv, baseline, nextSlotCount, settings.RareSlotOpportunityTaxPct);
                             double itemMult = posterior is null ? 1.0 : posterior.GetUniqueAcquisitionMultiplier(u.Name, activeBeta, hasExtra);
                             candRawDps = fastDps;
-                            candScore = fastDps * statePostMult * itemMult;
+                            candScore = fastDps * statePostMult * itemMult * indirectPrior;
                             candLinkSlot = state.LinkSlot;
                             candLinkSups = state.LinkSups;
                             candRegime = fastReg;
@@ -878,8 +882,9 @@ public static class MatrixBuildScreener
                             state.Eq[slotName] = u;
                             var (sl, sups, dps, reg) = EvaluateOptimalLinkPlacement(
                                 skill, domain, state.Eq, state.LinkSups, baseline, settings.RareSlotOpportunityTaxPct);
+                            double indirectPrior = functorEngine?.ComputeIndirectPriorMultiplier(u.Name, skill) ?? 1.0;
                             candRawDps = dps;
-                            candScore = ScoreBuild(dps, state.Eq, sups, reg, activeBeta);
+                            candScore = ScoreBuild(dps, state.Eq, sups, reg, activeBeta) * indirectPrior;
                             state.Eq.Remove(slotName);
                             candLinkSlot = sl;
                             candLinkSups = sups;

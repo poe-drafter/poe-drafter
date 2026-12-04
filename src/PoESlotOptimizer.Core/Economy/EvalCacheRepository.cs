@@ -157,7 +157,7 @@ public sealed class EvalCacheRepository
     /// telemetry fields change. Normal solver/UI upgrades preserve valid pure-PoB eval_cache hits
     /// while clearing solver-derived last_run_cache + surrogate_residuals!
     /// </summary>
-    public const string PhysicsSchemaVersion = "phys_v039";
+    public const string PhysicsSchemaVersion = "phys_v040";
 
     /// <summary>
     /// Smart upgrade cache management whenever a new PoE Drafter version launches:

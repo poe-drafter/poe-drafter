@@ -412,10 +412,17 @@ public static class AlgebraicSolverAdapter
                 || unique.RawText.Contains("Ancestral Bond", StringComparison.OrdinalIgnoreCase)))
             return true;
 
-        // 3. Inspect generic structural mod-text invariants (self-damage, zero-defense, random-mod pools, extreme negative roll spread)
+        // 3. Inspect generic structural mod-text invariants (self-damage, zero-defense, random-mod pools, extreme roll spread)
+        int zeroFloorRollCount = 0;
         foreach (var line in unique.ModLines)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
+            if (line.Contains("(0-", StringComparison.Ordinal))
+            {
+                zeroFloorRollCount++;
+                // Unpriceable multi-axis zero-floor roll lottery (trade floor reflects near-zero rolls, whereas midpoint assumes 50% on every axis)
+                if (zeroFloorRollCount >= 3) return true;
+            }
             if (line.Contains("Blood Magic", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("Spells are disabled", StringComparison.OrdinalIgnoreCase)
                 || line.Contains("Spell Skills are Disabled", StringComparison.OrdinalIgnoreCase)

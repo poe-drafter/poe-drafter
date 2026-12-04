@@ -323,8 +323,8 @@ public class GuiInteractableAuditTests
             vm.SelectedSnapshotSummary = new SnapshotSummary { Id = 1, League = "Covens", DivineChaosRate = 150, TotalItems = 1000 };
             Assert.True(vm.LoadSelectedSnapshotCommand.CanExecute(null));
 
-            // Verify sensible defaults (MaxUniqueSlots == 2, All-Rounder default goal, Build Accuracy/Clear/eHP & Factor Graph ON)
-            Assert.Equal(2m, vm.MaxUniqueSlots);
+            // Verify sensible defaults (MaxUniqueSlots == 4, All-Rounder default goal, Build Accuracy/Clear/eHP & Factor Graph ON)
+            Assert.Equal(4m, vm.MaxUniqueSlots);
             Assert.True(vm.BuildAccuracy);
             Assert.True(vm.BuildClear);
             Assert.True(vm.BuildEhp);

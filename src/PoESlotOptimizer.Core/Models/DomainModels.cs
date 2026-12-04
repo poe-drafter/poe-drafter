@@ -646,7 +646,7 @@ public sealed class OptimizerSettings
     public bool UseMaxBudget { get; set; } = false;       // Default OFF (unbounded natural optimal cost)
     public double MaxBudgetChaos { get; set; } = 1500.0;  // Used only when UseMaxBudget is true
     public double[] BudgetTiersChaos { get; set; } = [50, 300, 1500, 7500];
-    public int MaxUniqueSlots { get; set; } = 2;
+    public int MaxUniqueSlots { get; set; } = 4;
     public int MaxSupports { get; set; } = 5;
     public bool EnableFactorGraphCombos { get; set; } = true;
     public double RareSlotOpportunityTaxPct { get; set; } = 5.0; // % effective DPS penalty per unique beyond 2 if resists aren't capped

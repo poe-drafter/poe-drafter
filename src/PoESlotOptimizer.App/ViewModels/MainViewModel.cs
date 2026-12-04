@@ -439,7 +439,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<string> SkillFilterSuggestions { get; } = new();
     [ObservableProperty] private decimal? _maxSkillsToEvaluate = 400m;
     [ObservableProperty] private decimal _maxSkillsLimit = 500m;
-    [ObservableProperty] private decimal? _maxUniqueSlots = 2m;
+    [ObservableProperty] private decimal? _maxUniqueSlots = 4m;
     [ObservableProperty] private bool _excludeAwakenedGems;
     [ObservableProperty] private bool _excludeExceptionalGems = true;
     [ObservableProperty] private bool _requireLivePrices = true;
@@ -2358,7 +2358,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             UseMaxBudget = UseMaxBudget,
             MaxBudgetChaos = Math.Max(20.0, (double)(MaxBudgetChaos ?? 1500m)),
             MaxSkillsToEvaluate = Math.Clamp((int)(MaxSkillsToEvaluate ?? MaxSkillsLimit), 1, 500),
-            MaxUniqueSlots = Math.Clamp((int)(MaxUniqueSlots ?? 2m), 1, 9),
+            MaxUniqueSlots = Math.Clamp((int)(MaxUniqueSlots ?? 4m), 1, 9),
             ExcludeAwakenedGems = ExcludeAwakenedGems,
             ExcludeExceptionalGems = ExcludeExceptionalGems,
             RequireLivePrices = RequireLivePrices,

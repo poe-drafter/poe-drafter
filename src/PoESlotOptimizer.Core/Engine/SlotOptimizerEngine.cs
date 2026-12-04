@@ -169,14 +169,31 @@ public sealed class SlotOptimizerEngine
     /// from SQLite cache or PoB LuaJIT and shared across PassiveTreeSolver and ProducerConsumerGraph.
     /// </summary>
     public StatCouplingCategory? AlgebraicCategory { get; set; }
+    public FunctorEngine? FunctorEngine { get; private set; }
+    public SpectralCliqueDiscoverer? SpectralCliques { get; private set; }
+
+    private void EnsureDynamicFunctorEngines()
+    {
+        if (AlgebraicCategory is null) return;
+        FunctorEngine ??= new FunctorEngine(AlgebraicCategory);
+        SpectralCliques ??= new SpectralCliqueDiscoverer(AlgebraicCategory);
+    }
 
     private async Task<StatCouplingCategory?> EnsureAlgebraicCategoryAsync(CancellationToken ct)
     {
-        if (AlgebraicCategory is not null) return AlgebraicCategory;
+        if (AlgebraicCategory is not null)
+        {
+            EnsureDynamicFunctorEngines();
+            return AlgebraicCategory;
+        }
         await _featureLock.WaitAsync(ct);
         try
         {
-            if (AlgebraicCategory is not null) return AlgebraicCategory;
+            if (AlgebraicCategory is not null)
+            {
+                EnsureDynamicFunctorEngines();
+                return AlgebraicCategory;
+            }
             var universe = _cache?.TryLoadAlgebraicUniverse(_pob.CatalogCacheKey);
             if (universe is null)
             {
@@ -184,6 +201,7 @@ public sealed class SlotOptimizerEngine
                 _cache?.SaveAlgebraicUniverse(_pob.CatalogCacheKey, universe);
             }
             AlgebraicCategory = new StatCouplingCategory(universe);
+            EnsureDynamicFunctorEngines();
             return AlgebraicCategory;
         }
         catch
@@ -625,7 +643,8 @@ public sealed class SlotOptimizerEngine
                 pinnedSeedUniques: pinnedUniquesBySlot.Count > 0 ? pinnedUniquesBySlot : null,
                 posterior: runPosteriorSnapshot,
                 ucbBeta: 0.45,
-                beamWidth: 4);
+                beamWidth: 4,
+                functorEngine: FunctorEngine);
         }
         else
         {
@@ -746,7 +765,8 @@ public sealed class SlotOptimizerEngine
             candidateUniques = (settings.HasImportedCharacter && settings.ImportedKeepGearOnly)
                 ? new List<UniqueItemInfo>() // "Keep My Gear" mode: optimize skills + links only on their current character!
                 : GatherCandidateUniquesForSkill(skill, domainForSkill, weaponCat, useTwoHand, uniquesBySlot, maxBudget, topPerSlot: 24)
-                    .Where(u => MatrixBuildScreener.HasAnyDomainOffense(domainForSkill, u.Name, profile))
+                    .Where(u => MatrixBuildScreener.HasAnyDomainOffense(domainForSkill, u.Name, profile)
+                        || (FunctorEngine is not null && FunctorEngine.IsCategoricalEnabler(u.Name)))
                     .ToList();
 
             allowAwakened = !settings.ExcludeAwakenedGems && maxBudget >= divRate * 1.5;
@@ -837,7 +857,8 @@ public sealed class SlotOptimizerEngine
                 pinnedSeedUniques: pinnedUniquesBySlot.Count > 0 ? pinnedUniquesBySlot : null,
                 posterior: runPosteriorSnapshot,
                 ucbBeta: fastScreenOnly ? 0.0 : 0.45,
-                beamWidth: fastScreenOnly ? 2 : 4);
+                beamWidth: fastScreenOnly ? 2 : 4,
+                functorEngine: FunctorEngine);
 
             exportedStage1 = fastScreenOnly
                 ? new PhaseAStage1State(
@@ -855,19 +876,42 @@ public sealed class SlotOptimizerEngine
         foreach (var e in runPosteriorSnapshot.ExportEntries())
             if (e.Observations >= snapshotMinObs) localPosterior.LoadEntries([e]);
 
-        // Pick Standard basin finalists (compact 1+anchor in Phase A fastScreenOnly; full Top-2 + UCB + Multi-Basin + Weapon Topology in Phase B!)
+        // Pick Standard basin finalists via Legendre-Fenchel Shadow-Price sweep (Value lambda=0.65, Balanced lambda=0.25, Ceiling lambda=0.0)
+        // dynamically adapted to live poe.ninja log-prices, plus UCB exploration candidate in Phase B!
         var finalists = new List<(MatrixBuildScreener.ScreenedShell Shell, SolvedTreeSpec? TreeSpec, string BasinKey, string WeaponCat, bool UseTwoHand, string OffhandMode)>();
-        int stdTake = fastScreenOnly ? 1 : 2;
-        foreach (var sh in screenedAll.Where(s => !s.IsExplorationCandidate).Take(stdTake))
-            finalists.Add((sh, solvedTreeSpec, "Standard", weaponCat, useTwoHand, offhandMode));
+        var stdPool = screenedAll.Where(s => !s.IsExplorationCandidate).ToList();
+        if (fastScreenOnly)
+        {
+            foreach (var sh in stdPool.Take(1))
+                finalists.Add((sh, solvedTreeSpec, "Standard", weaponCat, useTwoHand, offhandMode));
+        }
+        else if (stdPool.Count > 0)
+        {
+            var shadowPicks = EconomicFrontierSolver.SelectDistinctShadowPriceWinners(
+                stdPool,
+                s => s.MatrixEstimatedDps,
+                s => s.TotalCostChaos,
+                maxBudget);
+            foreach (var (idx, _) in shadowPicks.Take(3))
+                finalists.Add((stdPool[idx], solvedTreeSpec, "Standard", weaponCat, useTwoHand, offhandMode));
+            // Always ensure top ceiling shell is first if not already included
+            if (finalists.Count < 2)
+            {
+                foreach (var sh in stdPool.Take(2))
+                {
+                    if (!finalists.Any(f => ReferenceEquals(f.Shell, sh)))
+                        finalists.Add((sh, solvedTreeSpec, "Standard", weaponCat, useTwoHand, offhandMode));
+                }
+            }
+        }
         if (!fastScreenOnly)
         {
             var explorationPick = screenedAll.FirstOrDefault(s => s.IsExplorationCandidate);
-            if (explorationPick is not null && finalists.Count < 3)
+            if (explorationPick is not null && finalists.Count < 4)
                 finalists.Add((explorationPick, solvedTreeSpec, "Standard", weaponCat, useTwoHand, offhandMode));
         }
         if (finalists.Count == 0)
-            foreach (var sh in screenedAll.Take(stdTake))
+            foreach (var sh in screenedAll.Take(fastScreenOnly ? 1 : 2))
                 finalists.Add((sh, solvedTreeSpec, "Standard", weaponCat, useTwoHand, offhandMode));
 
         // Always retain the clean 0-unique baseline finalist when unguided (BOTH Phase A & Phase B!)
@@ -983,7 +1027,8 @@ public sealed class SlotOptimizerEngine
                         directive: new TreeSolveDirective(
                             PreferShieldBlock: altUsesShield && settings.BuildEhp,
                             GearTier: spec.GearTier,
-                            ForbidShieldKeystones: !altUsesShield),
+                            ForbidShieldKeystones: !altUsesShield,
+                            Constraints: settings.Constraints),
                         context: altCtx).TreeSpec;
                 }
 
@@ -1299,7 +1344,8 @@ public sealed class SlotOptimizerEngine
                 if (emDepth == 0 && AlgebraicSolverAdapter.HasLiveResourceDpsCoupling(emLiveJacobian))
                 {
                     var refreshed = GatherCandidateUniquesForSkill(skill, emDomain, emWepClass, emUse2H, uniquesBySlot, maxBudget, topPerSlot: 24)
-                        .Where(u => MatrixBuildScreener.HasAnyDomainOffense(emDomain, u.Name, profile));
+                        .Where(u => MatrixBuildScreener.HasAnyDomainOffense(emDomain, u.Name, profile)
+                            || (FunctorEngine is not null && FunctorEngine.IsCategoricalEnabler(u.Name)));
                     var mergedByName = new Dictionary<string, UniqueItemInfo>(StringComparer.OrdinalIgnoreCase);
                     foreach (var u in candidateUniques) mergedByName[u.Name] = u;
                     foreach (var u in refreshed) mergedByName.TryAdd(u.Name, u);
@@ -1358,10 +1404,10 @@ public sealed class SlotOptimizerEngine
                     bool weaponClassShifted = !emWepClass.Equals(weaponCat, StringComparison.OrdinalIgnoreCase) || emUse2H != useTwoHand;
                     if (inferredDirective is not null || weaponClassShifted)
                     {
-                        var effDir = inferredDirective ?? new TreeSolveDirective(
+                        var effDir = (inferredDirective ?? new TreeSolveDirective(
                             PreferShieldBlock: emCtx.UsesShield && settings.BuildEhp,
                             GearTier: spec.GearTier,
-                            ForbidShieldKeystones: !emCtx.UsesShield);
+                            ForbidShieldKeystones: !emCtx.UsesShield)) with { Constraints = settings.Constraints };
                         var emTreeRes = treeSolver.SolveBestTreeForSkill(
                             profile,
                             buildAccuracy: settings.BuildAccuracy,
@@ -1800,12 +1846,14 @@ public sealed class SlotOptimizerEngine
                             ForceDefenseProfile = !string.IsNullOrWhiteSpace(activeSeed.ForceDefenseProfile) ? activeSeed.ForceDefenseProfile : fg.TreeDirective.ForceDefenseProfile,
                             AnchorKeystones = activeSeed.AnchorKeystones.Count > 0 ? activeSeed.AnchorKeystones : fg.TreeDirective.AnchorKeystones,
                             GearTier = spec.GearTier,
-                            ForbidShieldKeystones = !curUsesShield
+                            ForbidShieldKeystones = !curUsesShield,
+                            Constraints = settings.Constraints
                         }
                         : fg.TreeDirective with
                         {
                             GearTier = spec.GearTier,
-                            ForbidShieldKeystones = !curUsesShield
+                            ForbidShieldKeystones = !curUsesShield,
+                            Constraints = settings.Constraints
                         };
                     fgTree = treeSolver.SolveBestTreeForSkill(
                         profile,
@@ -1915,7 +1963,7 @@ public sealed class SlotOptimizerEngine
                     buildAccuracy: settings.BuildAccuracy,
                     buildClear: settings.BuildClear,
                     buildEhp: settings.BuildEhp,
-                    directive: piv.Directive with { GearTier = spec.GearTier, ForbidShieldKeystones = !pivUsesShield },
+                    directive: piv.Directive with { GearTier = spec.GearTier, ForbidShieldKeystones = !pivUsesShield, Constraints = settings.Constraints },
                     context: pivCtx);
                 var pivTree = pivRes.TreeSpec;
 
@@ -1970,6 +2018,49 @@ public sealed class SlotOptimizerEngine
                     multiCandidates.Add(cand);
             }
 
+            // Phase 2 Dynamic Spectral Bilinear Cliques (W = B^+ D_idf (B^-)^T):
+            // Automatically seed top 2..4-unique producer-consumer cores discovered purely from C_Sim!
+            if (SpectralCliques is not null && settings.MaxUniqueSlots >= 2)
+            {
+                // Respect structural-hazard, attribute-req, and live-price filters (never re-admit hazardous uniques)
+                var safeUniquesByName = uniquesBySlot.Values
+                    .SelectMany(list => list)
+                    .GroupBy(u => u.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.ListingCount).First(), StringComparer.OrdinalIgnoreCase);
+
+                var specCliques = SpectralCliques.FindCliquesForSkill(
+                    profile,
+                    safeUniquesByName,
+                    u => IsWeaponCompatible(u, skill, domainForSkill, weaponCat),
+                    maxBudget,
+                    settings.MaxUniqueSlots,
+                    maxResults: 2);
+                foreach (var sc in specCliques)
+                {
+                    var cliqueEq = new Dictionary<string, UniqueItemInfo>(prunedUniques);
+                    bool addedAnyNew = false;
+                    foreach (var ent in sc.Members)
+                    {
+                        if (!safeUniquesByName.TryGetValue(ent.Name, out var uInfo)) continue;
+                        string sl = uInfo.Slot.ToPoBSlotName();
+                        if (!cliqueEq.ContainsKey(sl) && cliqueEq.Count >= settings.MaxUniqueSlots) continue;
+                        if (uInfo.IsTwoHanded) cliqueEq.Remove("Weapon 2");
+                        if (!cliqueEq.TryGetValue(sl, out var curU) || !curU.Name.Equals(uInfo.Name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            cliqueEq[sl] = uInfo;
+                            addedAnyNew = true;
+                        }
+                    }
+                    if (!addedAnyNew) continue;
+                    // Never drop mandatory pinned item-granted unique
+                    foreach (var (pSl, pU) in pinnedUniquesBySlot) cliqueEq[pSl] = pU;
+                    string cLabel = $"Spectral Core ({sc.BridgeObject})";
+                    multiCandidates.Add(new MultiLinkCandidate(
+                        winMainSlot, winner.SupportNames, new(), new(),
+                        IsOneButton: true, ComboLabel: cLabel, OverrideUniques: cliqueEq));
+                }
+            }
+
             // Disjoint Defense Basin Compete: pre-screen CI Pure ES & Eva/ES + 100% Suppression analytically (<0.4ms)
             // and send ONLY the single strongest competitive alternate basin to PoB LuaJIT!
             bool addedAltBasin = false;
@@ -1983,7 +2074,7 @@ public sealed class SlotOptimizerEngine
                 {
                     var ciRes = treeSolver.SolveBestTreeForSkill(
                         profile, settings.BuildAccuracy, settings.BuildClear, buildEhp: true,
-                        directive: new TreeSolveDirective(ForceDefenseProfile: "CI_ES", GearTier: spec.GearTier, ForbidShieldKeystones: !altBasinUsesShield),
+                        directive: new TreeSolveDirective(ForceDefenseProfile: "CI_ES", GearTier: spec.GearTier, ForbidShieldKeystones: !altBasinUsesShield, Constraints: settings.Constraints),
                         prepared: treeCtx);
                     if (ciRes.TreeSpec.DefenseProfile == "CI_ES")
                     {
@@ -1995,7 +2086,7 @@ public sealed class SlotOptimizerEngine
                 {
                     var evaRes = treeSolver.SolveBestTreeForSkill(
                         profile, settings.BuildAccuracy, settings.BuildClear, buildEhp: true,
-                        directive: new TreeSolveDirective(ForceDefenseProfile: "EvasionES", GearTier: spec.GearTier, ForbidShieldKeystones: !altBasinUsesShield),
+                        directive: new TreeSolveDirective(ForceDefenseProfile: "EvasionES", GearTier: spec.GearTier, ForbidShieldKeystones: !altBasinUsesShield, Constraints: settings.Constraints),
                         prepared: treeCtx);
                     double sc = evaRes.EstimatedDps * Math.Pow(Math.Clamp(evaRes.AnalyticalEhp / 22_000.0, 0.45, 3.00), 0.34);
                     if (bestAltBasin is null || sc > bestAltBasin.Value.Score)
@@ -2008,7 +2099,7 @@ public sealed class SlotOptimizerEngine
                 {
                     var blkRes = treeSolver.SolveBestTreeForSkill(
                         profile, settings.BuildAccuracy, settings.BuildClear, buildEhp: true,
-                        directive: new TreeSolveDirective(ForceDefenseProfile: "MaxBlock", PreferShieldBlock: altBasinUsesShield, GearTier: spec.GearTier, ForbidShieldKeystones: !altBasinUsesShield),
+                        directive: new TreeSolveDirective(ForceDefenseProfile: "MaxBlock", PreferShieldBlock: altBasinUsesShield, GearTier: spec.GearTier, ForbidShieldKeystones: !altBasinUsesShield, Constraints: settings.Constraints),
                         prepared: treeCtx);
                     double sc = blkRes.EstimatedDps * Math.Pow(Math.Clamp(blkRes.AnalyticalEhp / 22_000.0, 0.45, 3.00), 0.34);
                     if (bestAltBasin is null || sc > bestAltBasin.Value.Score)
@@ -2171,7 +2262,8 @@ public sealed class SlotOptimizerEngine
                         TimelessConqueror: "Xibaqua",
                         ForceDefenseProfile: "Armour",
                         GearTier: spec.GearTier,
-                        ForbidShieldKeystones: !ehpUsesShield),
+                        ForbidShieldKeystones: !ehpUsesShield,
+                        Constraints: settings.Constraints),
                     prepared: treeCtx).TreeSpec;
                 if (dfTree.TimelessSocketNodeId > 0)
                 {
@@ -2212,7 +2304,8 @@ public sealed class SlotOptimizerEngine
                                 AnchorKeystones: ["Glancing Blows"],
                                 ForceDefenseProfile: "ArmourES",
                                 PreferShieldBlock: true,
-                                GearTier: spec.GearTier),
+                                GearTier: spec.GearTier,
+                                Constraints: settings.Constraints),
                             prepared: treeCtx).TreeSpec;
                     }
                     multiCandidates.Add(new MultiLinkCandidate(
@@ -2593,7 +2686,8 @@ public sealed class SlotOptimizerEngine
                 PreferredAscendancy: solvedTreeSpec.AscendancyName,
                 GearTier: spec.GearTier,
                 StrictAscendancy: !string.IsNullOrWhiteSpace(solvedTreeSpec.AscendancyName),
-                ForbidShieldKeystones: true);
+                ForbidShieldKeystones: true,
+                Constraints: settings.Constraints);
             var cleanTree = treeSolver.SolveBestTreeForSkill(
                 profile, settings.BuildAccuracy, settings.BuildClear, settings.BuildEhp,
                 directive: cleanDir, prepared: treeCtx).TreeSpec;
@@ -3899,72 +3993,97 @@ public sealed class SlotOptimizerEngine
     {
         if (!ev.Success || ev.CombinedDps <= 0) return 0;
 
-        // Exact resource sustain uptime & hard feasibility penalty (0.01x for negative mana / unpayable ES cost)
+        // Exact resource sustain uptime & recovery telemetry
         double uptime = ComputeResourceSustainUptime(ev, supports);
-        double sustainFactor = uptime <= 0.001 ? 0.01 : Math.Clamp(uptime, 0.25, 1.0);
-
-        // eHP Recovery Sustain factor (only penalizes genuine net degen or ultra-thin < 4.5%/s recovery when BuildEhp is ON)
-        double ehpRecTax = 1.0;
+        double ehpRecPct = 10.0;
+        bool hasNetDegen = false;
         if (!settings.HasImportedCharacter && settings.BuildEhp && (ev.Life > 100 || ev.EnergyShield > 500))
         {
-            var (ehpRecPct, ehpRecScore, hasNetDegen, _) = ComputeEhpRecoverySustain(ev);
-            if (hasNetDegen) ehpRecTax = 0.65;
-            else if (ehpRecPct < 4.5) ehpRecTax = Math.Clamp(0.84 + 0.16 * (ehpRecScore / 0.85), 0.84, 1.0);
+            var (recPct, _, degen, _) = ComputeEhpRecoverySustain(ev);
+            ehpRecPct = recPct;
+            hasNetDegen = degen;
         }
-
-        int uniqueSlotsUsed = equippedUniques.Count;
-        int excessUniques = Math.Max(0, uniqueSlotsUsed - 2);
-        double slotTax = Math.Max(0.5, 1.0 - excessUniques * (settings.RareSlotOpportunityTaxPct / 100.0));
 
         double minRes = Math.Min(ev.FireResist, Math.Min(ev.ColdResist, ev.LightningResist));
-        double missingRes = Math.Max(0.0, 75.0 - minRes);
-        double resTax = Math.Max(0.4, 1.0 - missingRes * (settings.UncappedResistTaxPerPct / 100.0));
+        double totalPool = ev.Life + ev.EnergyShield;
+        bool isCiBuild = ev.Life <= 1.5 && ev.EnergyShield >= 2500.0;
 
-        // PoB-driven survivability penalty using actual Physical & Elemental Maximum Hit Taken!
-        // (Chaos Max Hit is integrated cleanly via 3-channel Smooth-Min in BuildFeelEvaluator.ComputeSurvivability
-        //  so we don't double-tax 2-unique DPS shells whose rare chaos-res suffixes were replaced.)
-        double maxHitTax = 1.0;
-        if (!settings.HasImportedCharacter)
-        {
-            if (ev.PhysMaxHit > 0 && ev.PhysMaxHit < settings.MinPhysMaxHit)
-                maxHitTax *= Math.Clamp(Math.Pow(ev.PhysMaxHit / settings.MinPhysMaxHit, 1.5), 0.35, 1.0);
-            if (ev.EleMaxHit > 0 && ev.EleMaxHit < settings.MinEleMaxHit)
-                maxHitTax *= Math.Clamp(Math.Pow(ev.EleMaxHit / settings.MinEleMaxHit, 1.5), 0.35, 1.0);
-        }
+        // Phase 3: Unified Smooth Augmented Lagrangian Feasibility Barrier
+        // Strictly 1.00x (zero arbitrary tax!) whenever sustain, resists, max-hit floors, and pool are satisfied!
+        double lagrangianBarrier = LagrangianObjective.ComputeAugmentedLagrangianBarrier(
+            sustainUptime: uptime,
+            minEleResPct: minRes,
+            physMaxHit: ev.PhysMaxHit,
+            eleMaxHit: ev.EleMaxHit,
+            minPhysTarget: settings.MinPhysMaxHit,
+            minEleTarget: settings.MinEleMaxHit,
+            totalPool: totalPool,
+            isCiExempt: isCiBuild,
+            hasNetDegen: hasNetDegen,
+            ehpRecoveryPct: ehpRecPct,
+            enforceDefenses: !settings.HasImportedCharacter);
+
+        // Phase 1 Differential Slot Pullback: ONLY charge rare-slot opportunity tax when adding >2 uniques
+        // ACTUALLY leaves resistances uncapped or max-hits below target (never artificially penalize capped 3-5 unique cores!)
+        int uniqueSlotsUsed = equippedUniques.Count;
+        int excessUniques = Math.Max(0, uniqueSlotsUsed - 2);
+        bool hasSlotDeficit = !settings.HasImportedCharacter
+            && (minRes < 74.5
+                || (ev.PhysMaxHit > 0 && ev.PhysMaxHit < settings.MinPhysMaxHit)
+                || (ev.EleMaxHit > 0 && ev.EleMaxHit < settings.MinEleMaxHit));
+        double slotTax = (excessUniques > 0 && hasSlotDeficit)
+            ? Math.Max(0.65, 1.0 - excessUniques * (settings.RareSlotOpportunityTaxPct / 100.0))
+            : 1.0;
 
         // Glass-cannon tax for explicit increased damage taken mods (e.g. Abyssus / Replica Abyssus)
         int glassCount = equippedUniques.Count(HasIncreasedDamageTakenDownside);
         double glassTax = Math.Pow(0.82, glassCount);
 
-        // Survivability tax on generic baseline when effective pool drops below 3,800 (exempt CI builds with Life=1 and high ES!)
-        double totalPool = ev.Life + ev.EnergyShield;
-        bool isCiBuild = ev.Life <= 1.5 && ev.EnergyShield >= 2500.0;
-        double lifeTax = (!settings.HasImportedCharacter && !isCiBuild && totalPool > 0 && totalPool < 3800)
-            ? Math.Clamp(totalPool / 3800.0, 0.72, 1.0)
-            : 1.0;
-
-        // Setup/Retaliation paper-DPS realism factor on generic baseline (never penalizes user's imported character!)
-        double realismMult = (!settings.HasImportedCharacter && !string.IsNullOrEmpty(skillName)
-            && GenericSetupRealismMultiplier.TryGetValue(skillName, out var rm))
-            ? rm
-            : 1.0;
-
-        // Data-driven Retaliation skill honesty: Retaliation skills require blocking a hit before triggering,
-        // so scale burst DPS by realistic block-proc cadence (0%-block glass cannon can't cheese 1000% hit damage!)
-        if (!settings.HasImportedCharacter && !string.IsNullOrEmpty(skillName)
-            && (skillName.Equals("Eviscerate", StringComparison.OrdinalIgnoreCase)
+        // Phase 3 Physics-Driven Action-Flow Operad (eliminates Retaliation double-taxing!)
+        double flowMult = 1.0;
+        if (!settings.HasImportedCharacter && !string.IsNullOrEmpty(skillName))
+        {
+            bool isRetaliation = skillName.Equals("Eviscerate", StringComparison.OrdinalIgnoreCase)
                 || skillName.Equals("Crushing Fist", StringComparison.OrdinalIgnoreCase)
                 || skillName.Equals("Divine Retribution", StringComparison.OrdinalIgnoreCase)
                 || skillName.Equals("Swordstorm", StringComparison.OrdinalIgnoreCase)
                 || skillName.Equals("Glacial Shield Swipe", StringComparison.OrdinalIgnoreCase)
-                || skillName.Equals("Shield of Light", StringComparison.OrdinalIgnoreCase)))
-        {
-            double blockCadence = Math.Clamp((ev.BlockChance + ev.SpellBlockChance) / 140.0, 0.14, 0.85);
-            realismMult *= blockCadence;
+                || skillName.Equals("Shield of Light", StringComparison.OrdinalIgnoreCase);
+
+            bool isBladeConsumer = skillName.Contains("Blade Blast", StringComparison.OrdinalIgnoreCase);
+            if (isRetaliation)
+            {
+                // Single physics-derived block cadence factor via Action-Flow Operad (never double-taxed!)
+                flowMult = LagrangianObjective.ComputeActionFlowUptime(
+                    isBlockGatedTrigger: true,
+                    attackBlockPct: ev.BlockChance,
+                    spellBlockPct: ev.SpellBlockChance,
+                    consumesExternalStacks: false,
+                    hasDedicatedProducer: false,
+                    skillCastsPerSec: ev.Speed,
+                    producerSupplyPerSec: 0.0);
+            }
+            else if (isBladeConsumer)
+            {
+                bool hasMultiSkill = ev.SkillDpsBreakdown is { Count: >= 2 };
+                flowMult = LagrangianObjective.ComputeActionFlowUptime(
+                    isBlockGatedTrigger: false,
+                    attackBlockPct: 0,
+                    spellBlockPct: 0,
+                    consumesExternalStacks: true,
+                    hasDedicatedProducer: hasMultiSkill,
+                    skillCastsPerSec: Math.Max(1.0, ev.Speed),
+                    producerSupplyPerSec: hasMultiSkill ? 5.5 : 0.0,
+                    stacksConsumedPerCast: 6.0);
+            }
+            else if (GenericSetupRealismMultiplier.TryGetValue(skillName, out var rm))
+            {
+                flowMult = rm;
+            }
         }
 
         double constraintMult = settings.Constraints.ComputeFeasibilityMultiplier(ev);
-        return ev.CombinedDps * sustainFactor * ehpRecTax * slotTax * resTax * maxHitTax * glassTax * lifeTax * realismMult * constraintMult;
+        return ev.CombinedDps * lagrangianBarrier * slotTax * glassTax * flowMult * constraintMult;
     }
 
     /// <summary>

@@ -502,4 +502,87 @@ public sealed class AlgebraicEngineTests
         Assert.Equal("Lightning Arrow", seed.PinnedSkillName);
         Assert.Contains("Artillery Ballista", seed.PinnedSkillNames);
     }
+
+    [Fact]
+    public async Task DynamicFunctorEngine_AllFourPhases_LivePoBVerification()
+    {
+        using var pool = await PoBWorkerPool.CreateAsync(workerCount: 2);
+        var universe = await pool.ExportAlgebraicUniverseAsync();
+        Assert.True(universe.Success);
+
+        var sw = Stopwatch.StartNew();
+        var category = new StatCouplingCategory(universe);
+        var functor = new FunctorEngine(category);
+        var spectral = new SpectralCliqueDiscoverer(category);
+        sw.Stop();
+
+        // Phase 1: 2-Hop Categorical Reachability Closure discovers indirect enablers (Mageblood, Ralakesh's Impatience) with ZERO hardcoding!
+        var clusterNotables = universe.GetEntitiesByKind("ClusterNotable");
+        _output.WriteLine($"[v0.40 Functor Init] {sw.ElapsedMilliseconds} ms | ReachableObjects={functor.ReachableObjects.Count} | Enablers={functor.EnablerLeverageByUnique.Count} | Cliques={spectral.DiscoveredCliques.Count} | ClusterNotables={clusterNotables.Count}");
+        Assert.True(sw.ElapsedMilliseconds < 2500, $"Expected fast deterministic functor build, got {sw.ElapsedMilliseconds} ms");
+        Assert.True(functor.IsCategoricalEnabler("Mageblood"), "Expected 2-hop closure to dynamically admit Mageblood (permanent utility flasks)");
+        Assert.True(functor.IsCategoricalEnabler("Ralakesh's Impatience"), "Expected 2-hop closure to dynamically admit Ralakesh's Impatience (permanent max charges)");
+        Assert.True(functor.EnablerLeverageByUnique.Count >= 100);
+
+        // Phase 2: Spectral Bilinear Cliques + Cluster Jewel Notable IR export & Jacobian ranking!
+        Assert.True(clusterNotables.Count >= 150, $"Expected >= 150 PoB ClusterNotable entities exported, got {clusterNotables.Count}");
+        foreach (var c in spectral.DiscoveredCliques.Take(10))
+            _output.WriteLine($"  [Spectral Clique] {c.BridgeObject,-22} | Score={c.CouplingScore:F2} | Members=[{string.Join(", ", c.Members.Select(m => $"{m.Name} ({m.Slot})"))}]");
+        Assert.True(spectral.DiscoveredCliques.Count >= 8, $"Expected >= 8 spectral bilinear synergy cliques, got {spectral.DiscoveredCliques.Count}");
+
+        var arcProf = await pool.GetSkillBaseProfileAsync("Arc", "Wand", false, new BaselineConfig { GearTier = 2 }, Array.Empty<string>(), false, false);
+        var sens = await pool.CalcSensitivityAsync(new PoBEvalRequest
+        {
+            SkillGemName = "Arc",
+            SupportGemNames = ["Spell Echo Support", "Controlled Destruction Support", "Lightning Penetration Support", "Added Lightning Damage Support", "Inspiration Support"],
+            MainSkillSlot = "Body Armour",
+            WeaponBaseCategory = "Wand",
+            UseTwoHandBaseline = false,
+            Baseline = new BaselineConfig { GearTier = 2 }
+        });
+        Assert.True(sens.Success);
+        var rankedClusters = SpectralCliqueDiscoverer.RankClusterNotables(
+            universe, sens,
+            skillModFlags: arcProf?.SkillModFlags ?? 0,
+            skillKeywordFlags: arcProf?.SkillKeywordFlags ?? 0,
+            topK: 5);
+        _output.WriteLine($"  [Top Jacobian Cluster Notables for Arc] {string.Join(" | ", rankedClusters.Select(r => $"{r.Notable.Name}={r.Score:F3}"))}");
+        Assert.NotEmpty(rankedClusters);
+
+        // Phase 3: Smooth-Min Tropical Survivability + Augmented Lagrangian + Action-Flow Operad
+        double smoothBalanced = LagrangianObjective.ComputeSmoothMinMaxHit([15_000, 38_000, 14_000]);
+        double smoothPaperPhys = LagrangianObjective.ComputeSmoothMinMaxHit([5_000, 200_000, 50_000]);
+        Assert.True(smoothBalanced > smoothPaperPhys, $"Expected balanced smooth-min ({smoothBalanced:N0}) > 5k-phys mirage ({smoothPaperPhys:N0})");
+
+        double feasibleBarrier = LagrangianObjective.ComputeAugmentedLagrangianBarrier(
+            sustainUptime: 1.0, minEleResPct: 75, physMaxHit: 18_000, eleMaxHit: 45_000,
+            minPhysTarget: 10_000, minEleTarget: 25_000, totalPool: 5000, isCiExempt: false,
+            hasNetDegen: false, ehpRecoveryPct: 12.0, enforceDefenses: true);
+        Assert.Equal(1.0, feasibleBarrier, precision: 6);
+
+        double infeasibleBarrier = LagrangianObjective.ComputeAugmentedLagrangianBarrier(
+            sustainUptime: 0.6, minEleResPct: 40, physMaxHit: 4_000, eleMaxHit: 12_000,
+            minPhysTarget: 10_000, minEleTarget: 25_000, totalPool: 2500, isCiExempt: false,
+            hasNetDegen: false, ehpRecoveryPct: 3.0, enforceDefenses: true);
+        Assert.True(infeasibleBarrier < 0.35);
+
+        double highBlockRetal = LagrangianObjective.ComputeActionFlowUptime(true, 75, 75, false, false, 2.0, 0);
+        double zeroBlockRetal = LagrangianObjective.ComputeActionFlowUptime(true, 0, 0, false, false, 2.0, 0);
+        Assert.True(highBlockRetal >= 0.65 && zeroBlockRetal <= 0.15);
+
+        // Phase 4: Legendre-Fenchel Multi-lambda Economic Frontier dynamically adapts to live prices!
+        // Slopes: Starter->MidCore = ln(3)/ln(14.5) ≈ 0.41 (between 0.65 & 0.25); MidCore->Mirror = ln(2.22)/ln(42.6) ≈ 0.21 (< 0.25)
+        var mockShells = new (string Name, double Dps, double Cost)[]
+        {
+            ("Starter",  1_500_000,   40),
+            ("MidCore",  4_500_000,  900),
+            ("Mirror",   10_000_000, 40_000)
+        };
+        var picks = EconomicFrontierSolver.SelectDistinctShadowPriceWinners(mockShells, x => x.Dps, x => x.Cost, maxBudgetChaos: 100_000);
+        _output.WriteLine($"  [Legendre-Fenchel Picks] {string.Join(" | ", picks.Select(p => $"{p.Regime.Label}(λ={p.Regime.Lambda})->{mockShells[p.Index].Name}"))}");
+        Assert.Equal(3, picks.Count);
+        Assert.Equal("Starter", mockShells[picks[0].Index].Name);
+        Assert.Equal("MidCore", mockShells[picks[1].Index].Name);
+        Assert.Equal("Mirror", mockShells[picks[2].Index].Name);
+    }
 }
