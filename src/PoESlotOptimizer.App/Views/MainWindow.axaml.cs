@@ -491,66 +491,66 @@ public partial class MainWindow : Window
                 clickRing.Opacity = 0;
             }
 
-            // 1. Live initial startup & PoB engine load (2x smooth speed so boot feels snappy)
+            // 1. Live initial startup & PoB engine load (2x brisk bar sweep; workers keep warming in background!)
             captureStride = 2;
-            await vm.InitializeAsync();
-            await vm.WaitForBackgroundWarmupAsync();
+            var initTask = vm.InitializeAsync();
+            // Gentle immediate cursor motion so frame 1 never looks like a static image
+            await GlideCursorAsync(new Avalonia.Point(opts.Width * 0.56, opts.Height * 0.30), 650);
+            await initTask;
             captureStride = 1;
-            await Task.Delay(650);
 
-            // 2. Glide to "Refresh Prices", click it, and show live poe.ninja refresh
-            await GlideCursorAsync(CenterOf(RefreshEconomyButton), 560);
+            // 2. Immediately glide to "Refresh Prices", click it, and show live poe.ninja refresh (zero dead air)
+            await GlideCursorAsync(CenterOf(RefreshEconomyButton), 420);
             await PulseClickAsync();
             vm.ForceEconomyRefresh = true;
             var refreshTask = vm.RefreshEconomyCommand.CanExecute(null)
                 ? vm.RefreshEconomyCommand.ExecuteAsync(null)
                 : Task.CompletedTask;
-            // Gently drift cursor slightly downward while Cancel button appears in header
-            await GlideCursorAsync(new Avalonia.Point(curX, curY + 46), 340);
+            await GlideCursorAsync(new Avalonia.Point(curX, curY + 42), 260);
             await refreshTask;
-            await Task.Delay(500);
+            await Task.Delay(80);
 
-            // 3. Glide to "Draft Builds", click it, and capture the real live drafting progress bar (3x during sweep)
-            await GlideCursorAsync(CenterOf(UnifiedOptimizeButton), 520);
+            // 3. Immediately glide to "Draft Builds", click it, and sweep live progress bar briskly (4x during sweep)
+            await GlideCursorAsync(CenterOf(UnifiedOptimizeButton), 420);
             await PulseClickAsync();
-            captureStride = 3;
+            captureStride = 4;
             var draftTask = vm.UnifiedOptimizeCommand.CanExecute(null)
                 ? vm.UnifiedOptimizeCommand.ExecuteAsync(null)
                 : Task.CompletedTask;
-            await GlideCursorAsync(new Avalonia.Point(curX - 40, curY + 54), 320);
+            await GlideCursorAsync(new Avalonia.Point(curX - 40, curY + 50), 280);
             await draftTask;
             captureStride = 1;
-            await Task.Delay(1300);
+            await Task.Delay(750);
 
             // 4. Glide down to click another drafted build in the table & inspect its breakdown live
             if (vm.FilteredBuilds.Count >= 4)
             {
                 var rowTarget = CenterOf(BuildsDataGrid, dx: -240, dy: 28);
-                await GlideCursorAsync(rowTarget, 560);
+                await GlideCursorAsync(rowTarget, 460);
                 await PulseClickAsync();
                 vm.SelectedBuild = vm.FilteredBuilds[3];
-                await Task.Delay(1200);
+                await Task.Delay(900);
             }
 
             // 5. Glide to Goal selector, switch to Boss Rusher, highlight top boss-DPS pick
-            await GlideCursorAsync(CenterOf(ChartAxisComboBox), 520);
+            await GlideCursorAsync(CenterOf(ChartAxisComboBox), 440);
             await PulseClickAsync();
             vm.SelectedChartAxisMode = "Boss Rusher";
             var bossPick = vm.FilteredBuilds.OrderByDescending(b => b.PoBDps).FirstOrDefault();
             if (bossPick is not null)
                 vm.SelectedBuild = bossPick;
-            await Task.Delay(1400);
+            await Task.Delay(1100);
 
-            // 6. Switch back to All-Rounder #1 Best Value pick for a clean loop end
-            await GlideCursorAsync(CenterOf(ChartAxisComboBox), 360);
+            // 6. Switch back to All-Rounder #1 Best Value pick & hold cleanly 2.0s at the end so viewers can read it
+            await GlideCursorAsync(CenterOf(ChartAxisComboBox), 300);
             await PulseClickAsync();
             vm.SelectedChartAxisMode = "All-Rounder";
             var topPick = vm.FilteredBuilds.FirstOrDefault(b => b.IsParetoOptimal)
                 ?? vm.FilteredBuilds.FirstOrDefault();
             if (topPick is not null)
                 vm.SelectedBuild = topPick;
-            await GlideCursorAsync(new Avalonia.Point(opts.Width * 0.48, opts.Height * 0.45), 420);
-            await Task.Delay(1400);
+            await GlideCursorAsync(new Avalonia.Point(opts.Width * 0.48, opts.Height * 0.45), 360);
+            await Task.Delay(2000);
 
             timer.Stop();
             frameChannel.Writer.Complete();

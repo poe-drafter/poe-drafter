@@ -10,6 +10,7 @@
 #>
 param(
     [string]$Output = "docs\demo.gif",
+    [string]$Mp4Output = "",
     [ValidateSet("dark", "light")]
     [string]$Theme = "dark",
     [int]$Width = 1360,
@@ -82,6 +83,23 @@ try {
 
     $gifInfo = Get-Item $Output
     Write-Host ("Saved {0} ({1:N2} MB)" -f $gifInfo.FullName, ($gifInfo.Length / 1MB)) -ForegroundColor Green
+
+    if (-not [string]::IsNullOrWhiteSpace($Mp4Output)) {
+        if (-not [System.IO.Path]::IsPathRooted($Mp4Output)) {
+            $Mp4Output = Join-Path $RepoRoot $Mp4Output
+        }
+        $mp4Dir = Split-Path -Parent $Mp4Output
+        if ($mp4Dir -and -not (Test-Path $mp4Dir)) {
+            New-Item -ItemType Directory -Force -Path $mp4Dir | Out-Null
+        }
+        Write-Host "Encoding social-ready H.264 MP4 -> $Mp4Output" -ForegroundColor Cyan
+        & $ffmpeg -y -v warning -i $tmpMp4 -c:v libx264 -profile:v high -level 4.1 -pix_fmt yuv420p -crf 18 -preset slow -movflags +faststart $Mp4Output
+        if ($LASTEXITCODE -ne 0) {
+            throw "ffmpeg MP4 encoding failed with exit code $LASTEXITCODE"
+        }
+        $mp4OutInfo = Get-Item $Mp4Output
+        Write-Host ("Saved {0} ({1:N2} MB)" -f $mp4OutInfo.FullName, ($mp4OutInfo.Length / 1MB)) -ForegroundColor Green
+    }
 }
 finally {
     if (-not $KeepVideo -and (Test-Path $tmpMp4)) {
