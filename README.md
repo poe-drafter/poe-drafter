@@ -17,22 +17,22 @@ Grab the latest Windows Installer or Portable ZIP from **[Releases](https://gith
 
 ## Features
 
-- **Build Finder & Archetype Planner:**
-  - Screens 400+ active skills (attacks, spells, minions, multi-totem/ballista/trap/mine proxies, Cast on Crit, Arcanist Brand, Blade Blast, Hexblast Mines, Warcry Slams, and item/tree-granted skills like Starcaller/Starfall, Death's Oath, Whispering Ice, and Relic of the Pact) against live `poe.ninja` prices using coherent native PoB **Full DPS** with per-skill breakdowns.
-  - Solves connected Lv90–95 passive trees across all standard ascendancies plus PoE 3.30 Scion **Reliquarian** & **Luminary** (up to 110 passive points + 8 Ascendancy points), auras, utility flasks, anoints, and baseline rare resists/attributes, then exports a ready-to-import Path of Building code in one click.
-  - Pin any Unique, up to 3 Active Skills (multi-skill Full DPS builds), Ascendancy, or Keystone to draft around a specific core, filter live by DPS/eHP/Max-Hit floors and **Immunities** (`Freeze`, `Shock`, `Ignite`, `Stun`, `Corrupted Blood`, `Bleed`, `Poison`, `100% Suppress`) with instant constrained Pareto frontier updates and 1-click **Re-Draft for Filters**, and compare builds across **All-Rounder**, **Chill Mapper**, **Boss Rusher**, **Tanky**, and **Scaling** views.
-- **Optimize Existing Character:**
-  - Import your build via `pobb.in` link, Path of Building export code, or raw PoB XML.
-  - Lock or unlock any of your 10 equipped gear slots, main active skill gem (including Transfigured variants), support gems, amulet anoint, passive tree (with a Regret Orb budget), and utility links.
-  - Inspect instant **Before → After** telemetry (`DPS`, `eHP`, `Phys/Ele Max Hit`, `Min Ele Res`, `Unreserved Mana`), review structured gear/gem/tree diffs in the **Live Character Diff** pane, copy a plain-text **Shopping & Respec List**, or export the upgraded build straight back to Path of Building.
-- **Headless PoB Calculations & Honesty Guardrails:**
-  - Bundles Path of Building Community 3.30's Lua calculation scripts and LuaJIT runtime (`lua51.dll`) in-process across a background worker pool — no separate PoB app is launched.
-  - Dynamically generates its optimization mathematics from PoB's exported modifier IR and live `poe.ninja` prices using a game-agnostic **Dynamic Functor Engine** (zero hardcoded PoE entities in `Core/Algebra/`): 2-hop categorical reachability closure for indirect enablers, IDF-weighted spectral bilinear synergy cliques, cotangent-pullback Cluster Jewel ranking, Smooth-Min Augmented Lagrangian feasibility barriers (zero flat unique-slot tax on feasible builds), physics-driven Action-Flow Operad uptime, and Legendre–Fenchel multi-λ shadow-price frontier search.
-  - Verifies finalists, leave-one-out pruning, and character upgrades through the bundled headless PoB Lua engine.
-  - Enforces physical socket/link limits (including item-granted skill slots and legal stage limits for reservation channelling skills), positive unreserved mana (auto-trimming auras so skills can be cast), and unticked Guard skills for honest one-shot Max Hit numbers, while penalizing and flagging mana/life/ES sustain gaps, thin recovery, and uncapped resistances.
-- **Game-Safe Performance & Offline Caching:**
-  - Automatically scales worker count to your CPU and RAM (`Auto`, `Quiet`, and `Max Speed` profiles), detects hybrid P+E CPUs, and yields automatically via Windows 11 EcoQoS (lowest thread priority on Windows 10) whenever Path of Exile or another fullscreen app is active.
-  - Caches headless PoB evaluations and `poe.ninja` price snapshots locally in `%LOCALAPPDATA%\PoEDrafter` (polite rate-limited refresh with 45-minute cooldown).
+- **Build Finder:**
+  - Compares active skills (attacks, spells, minions, totems, traps, mines, brands, triggers, and item-granted skills) against live `poe.ninja` league prices using Path of Building Full DPS.
+  - Drafts complete Lv90–95 character setups including Ascendancy, passive tree, auras, flasks, anoints, support links, and unique gear, with one-click Path of Building export.
+  - Pin any Unique, Ascendancy, Keystone, or up to 3 Active Skills to draft around a specific idea.
+  - Filter results by cost, DPS, eHP, Max Hit, resistances, and immunities (Freeze, Shock, Ignite, Stun, Corrupted Blood, Bleed, Poison, 100% Spell Suppression), or re-draft specifically for your active filters.
+  - Sort and plot builds by All-Rounder, Chill Mapper, Boss Rusher, Tanky, or Scaling views.
+- **Character Upgrade Optimizer:**
+  - Import an existing build from a `pobb.in` link, Path of Building export code, or XML.
+  - Lock or unlock individual gear slots, main skill gems (including Transfigured gems), support gems, amulet anoints, passive tree changes (within a Regret Orb budget), and utility setups.
+  - Preview Before → After changes to Full DPS, eHP, Phys/Ele Max Hit, Elemental Resistances, and Unreserved Mana, inspect exact gear/gem/tree diffs, copy a shopping & respec list, and export the updated build back to Path of Building.
+- **Built-In PoB Calculations & Safeguards:**
+  - Runs Path of Building Community 3.30's Lua calculation scripts locally via LuaJIT — no separate Path of Building installation is required.
+  - Checks socket/link limits, mana reservation, attribute requirements, resistance caps, and recovery/sustain, with Guard skills kept unticked for Max Hit checks.
+- **Local Caching & Background-Friendly Performance:**
+  - Adjusts worker count to your CPU and RAM (`Auto`, `Quiet`, and `Max Speed` modes) and lowers thread priority automatically while Path of Exile or another fullscreen app is in focus.
+  - Stores cached evaluations and `poe.ninja` price snapshots locally in `%LOCALAPPDATA%\PoEDrafter` (45-minute price refresh cooldown).
 
 ## Building from Source
 

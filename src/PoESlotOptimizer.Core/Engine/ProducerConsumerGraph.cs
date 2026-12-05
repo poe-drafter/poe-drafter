@@ -879,18 +879,18 @@ public sealed class ProducerConsumerGraph
                         var balSups = new List<string> { ballista.GemName };
                         balSups.AddRange(filteredBase);
                         graphs.Add(new MaterializedFactorGraph(
-                            ComboLabel: "Ballista Totem Proxy",
+                            ComboLabel: "Ballista Totems",
                             MainSlot: mainSlot,
                             MainSupports: balSups,
                             SecondaryGroups: new(),
                             SecondaryRoles: new(),
                             IsOneButton: true,
                             MainSkillStageCount: 0,
-                            MainSkillCount: 1, // PoB Little's Law ActiveTotemLimit computes exact steady-state count!
+                            MainSkillCount: 1, // PoB ActiveTotemLimit computes steady-state totem count
                             MainActiveSkillIndex: 1,
                             ExpectedEaseGain: 28,
                             ExpectedClearGain: 10,
-                            FlowSummary: "Ballista Totem proxy (Ancestral Bond + Little's Law ActiveTotemLimit)",
+                            FlowSummary: "Ballista Totems with Ancestral Bond",
                             TreeDirective: new TreeSolveDirective(AnchorKeystones: ["Ancestral Bond"], PreferTotemProxy: true)));
                     }
                 }
@@ -910,18 +910,18 @@ public sealed class ProducerConsumerGraph
                         totemSups.AddRange(filteredBase);
 
                         graphs.Add(new MaterializedFactorGraph(
-                            ComboLabel: "Spell Totem Proxy",
+                            ComboLabel: "Spell Totems",
                             MainSlot: mainSlot,
                             MainSupports: totemSups,
                             SecondaryGroups: new(),
                             SecondaryRoles: new(),
                             IsOneButton: true,
                             MainSkillStageCount: 0,
-                            MainSkillCount: 1, // PoB Little's Law ActiveTotemLimit computes exact steady-state count (3..5 totems)!
+                            MainSkillCount: 1, // PoB ActiveTotemLimit computes steady-state totem count (3..5 totems)
                             MainActiveSkillIndex: 1,
                             ExpectedEaseGain: 34,
                             ExpectedClearGain: 10,
-                            FlowSummary: "Spell Totem proxy (Ancestral Bond + PoB Little's Law ActiveTotemLimit)",
+                            FlowSummary: "Spell Totems with Ancestral Bond",
                             TreeDirective: new TreeSolveDirective(AnchorKeystones: ["Ancestral Bond"], PreferTotemProxy: true)));
                     }
                 }
@@ -1149,9 +1149,23 @@ public sealed class ProducerConsumerGraph
 
             var primary = clique.First();
             seenAxes.Add(axis);
+            string axisDisplay = axis switch
+            {
+                "PowerCharge" => "Power Charge",
+                "EnduranceCharge" => "Endurance Charge",
+                "FrenzyCharge" => "Frenzy Charge",
+                "ArmourStack" => "Armour Stack",
+                "EsToDmg" => "Energy Shield",
+                "ManaStack" => "Mana Stack",
+                "IntStack" => "Int Stack",
+                "StrStack" => "Str Stack",
+                "DexStack" => "Dex Stack",
+                "Omni" => "Omniscience",
+                _ => axis
+            };
             string label = clique.Count > 1
-                ? $"{axis} Clique ({string.Join(" + ", clique.Values.Select(x => x.Name).Take(2))})"
-                : $"{axis}-Stack ({primary.Value.Name})";
+                ? axisDisplay
+                : $"{axisDisplay} ({primary.Value.Name})";
 
             pivots.Add(new NonGreedyPivotHypothesis(
                 Label: label,

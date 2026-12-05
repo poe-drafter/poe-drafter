@@ -113,9 +113,9 @@ public static class BuildFeelEvaluator
         ["Shockwave Support"] = (12.0, 2.0, "Shockwave"),
         ["Spell Totem Support"] = (8.0, 22.0, "Spell Totem"),
         ["Ballista Totem Support"] = (8.0, 18.0, "Ballista"),
-        ["High-Impact Mine Support"] = (6.0, 14.0, "Mine Proxy"),
-        ["Blastchain Mine Support"] = (6.0, 14.0, "Mine Proxy"),
-        ["Trap Support"] = (5.0, 12.0, "Trap Proxy"),
+        ["High-Impact Mine Support"] = (6.0, 14.0, "Mines"),
+        ["Blastchain Mine Support"] = (6.0, 14.0, "Mines"),
+        ["Trap Support"] = (5.0, 12.0, "Traps"),
         ["Cast On Critical Strike Support"] = (14.0, 18.0, "CoC"),
         ["Awakened Cast On Critical Strike Support"] = (16.0, 18.0, "Awak CoC"),
         ["Cast while Channelling Support"] = (10.0, 14.0, "CwC"),
@@ -584,7 +584,7 @@ public static class BuildFeelEvaluator
         else if (hasProxySupport)
         {
             easeScore = 78.0;
-            easeNotes.Add("Drop-and-move proxy");
+            easeNotes.Add("Drop-and-move");
         }
         else if (MovingOrAutoDamageSkills.Contains(skill.Name) || isBrandBuild)
         {

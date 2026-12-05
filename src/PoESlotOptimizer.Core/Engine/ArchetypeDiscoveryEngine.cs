@@ -46,8 +46,8 @@ public static class ArchetypeDiscoveryEngine
     public static readonly (string Key, string Label, string Detail)[] StandardDeliveryLoops =
     [
         ("CoC", "Cast on Critical Strike (CoC)", "Cyclone / Lancing Steel triggers linked Spells at high crit-rate breakpoints."),
-        ("ArcanistBrand", "Arcanist Brand + Auto Recall", "3-hop Automation → Brand Recall → Arcanist Brand trigger loop (high burst, mobile)."),
-        ("SpellTotem", "Spell Totem Proxy", "Offloads stationary/channelling spells onto multiple totems for safe clear & bossing."),
+        ("ArcanistBrand", "Arcanist Brand + Auto Recall", "Automation + Brand Recall + Arcanist Brand trigger setup."),
+        ("SpellTotem", "Spell Totems", "Offloads stationary or channelling spells onto multiple totems for safe clear & bossing."),
         ("OneButton", "1-Button Comfy Mapper", "Strict single-button playstyle with automated curses/marks/guards — zero piano flasks or 2-button setup.")
     ];
 
@@ -530,11 +530,11 @@ public static class ArchetypeDiscoveryEngine
         bundle.CompatibleSkills = compatibleSkills;
 
         bundle.SynergyNarrative = seed.IsEmpty
-            ? "Pick a discovered cluster on the left — or type any Unique, Keystone, Ascendancy, Scaling Axis, or Skill above to assemble your own archetype seed."
-            : $"Seed locks {seed.Chips.Count} constraint{(seed.Chips.Count == 1 ? "" : "s")} ({seed.SummaryLine}). "
+            ? "Pick a build core on the left, or pin any Unique, Keystone, Ascendancy, or Skill above."
+            : $"Plan pins {seed.Chips.Count} piece{(seed.Chips.Count == 1 ? "" : "s")} ({seed.SummaryLine}). "
               + (string.IsNullOrWhiteSpace(seed.PinnedSkillName)
-                  ? $"Optimizer will evaluate the top compatible skills ({compatibleSkills.Count} matched) and fill open gear, supports, and passive tree around your core."
-                  : $"Optimizer will dedicate its full PoB budget to drafting {seed.PinnedSkillName} around this exact archetype.");
+                  ? $"Drafter will evaluate the top compatible skills ({compatibleSkills.Count} matched) and fill open gear, supports, and passive tree around your core."
+                  : $"Drafter will focus on building {seed.PinnedSkillName} around these pinned pieces.");
 
         return bundle;
     }
@@ -803,7 +803,7 @@ public static class ArchetypeDiscoveryEngine
         }
         else if (sigKey == "delivery:SpellTotem")
         {
-            seed.Name = "Spell Totem Proxy Caster";
+            seed.Name = "Spell Totem Caster";
             seed.TryAddChip(CreateDeliveryChip("SpellTotem"));
         }
         else if (sigKey == "axis:EsToDmg")
@@ -865,7 +865,8 @@ public static class ArchetypeDiscoveryEngine
         }
         else
         {
-            seed.Name = $"{topAsc} {topDef} Core".Trim();
+            string niceDef = FormatDefenseDisplayName(topDef);
+            seed.Name = $"{topAsc} {niceDef}".Trim();
         }
 
         foreach (var uName in frequentUniques)
@@ -909,7 +910,9 @@ public static class ArchetypeDiscoveryEngine
         {
             foreach (var cl in algebraicCategory.DiscoverScalingClusters(maxClusters: 16))
             {
-                var seed = new ArchetypeSeed { Name = $"{cl.BridgeObject} → {cl.TargetObject}" };
+                string bridgeLabel = HumanizeStatName(cl.BridgeObject);
+                string targetLabel = HumanizeStatName(cl.TargetObject);
+                var seed = new ArchetypeSeed { Name = $"{bridgeLabel} Scaling" };
                 int addedUniques = 0;
                 foreach (var sc in cl.Scalers)
                 {
@@ -940,9 +943,9 @@ public static class ArchetypeDiscoveryEngine
                 {
                     Id = id,
                     Name = seed.Name,
-                    Category = "Emergent Algebra",
-                    SourceBadge = "PoB Synergy Core",
-                    WhyItWorks = $"Discovered from PoB ModDB: {cl.Scalers.Count} entities scale {cl.TargetObject} from {cl.BridgeObject} ({cl.TopProducers.Count} producers).",
+                    Category = "Item Synergy",
+                    SourceBadge = "Synergy Core",
+                    WhyItWorks = $"Scales {targetLabel} from {bridgeLabel} across {cl.Scalers.Count} uniques and passives.",
                     Chips = seed.Chips,
                     CoreCostChaos = coreChaos,
                     CoreCostDivines = coreChaos / Math.Max(1.0, divRate),
@@ -962,7 +965,8 @@ public static class ArchetypeDiscoveryEngine
 
         foreach (var grp in byTag)
         {
-            var seed = new ArchetypeSeed { Name = $"{grp.Key} Core" };
+            string niceTag = HumanizeStatName(grp.Key);
+            var seed = new ArchetypeSeed { Name = $"{niceTag} Core" };
             int added = 0;
             foreach (var u in grp.Select(x => x.Unique)
                 .OrderByDescending(u => u.ListingCount)
@@ -978,9 +982,9 @@ public static class ArchetypeDiscoveryEngine
             {
                 Id = $"axis:{grp.Key}",
                 Name = seed.Name,
-                Category = "Catalog Synergy",
-                SourceBadge = "PoB Synergy Core",
-                WhyItWorks = $"Discovered from {grp.Count()} catalog uniques sharing PoB synergy tag '{grp.Key}'.",
+                Category = "Item Synergy",
+                SourceBadge = "Synergy Core",
+                WhyItWorks = $"Shared {niceTag} synergy across {grp.Count()} uniques.",
                 Chips = seed.Chips,
                 CoreCostChaos = coreChaos,
                 CoreCostDivines = coreChaos / Math.Max(1.0, divRate),
@@ -1099,10 +1103,36 @@ public static class ArchetypeDiscoveryEngine
 
     private static string InferClusterCategory(ArchetypeSeed seed)
     {
-        if (!string.IsNullOrWhiteSpace(seed.DeliveryLoop)) return "Trigger / Proxy";
-        if (!string.IsNullOrWhiteSpace(seed.ScalingAxis)) return "Bilinear Scaling";
-        if (seed.ForceDefenseProfile == "CI_ES") return "Defense Shell";
-        return "Sweep Winner";
+        if (!string.IsNullOrWhiteSpace(seed.DeliveryLoop)) return "Trigger / Totem";
+        if (!string.IsNullOrWhiteSpace(seed.ScalingAxis)) return "Stat Scaling";
+        if (seed.ForceDefenseProfile == "CI_ES") return "Defense";
+        return "Top Build";
+    }
+
+    private static string FormatDefenseDisplayName(string def) => def switch
+    {
+        "EvasionES" => "Eva/ES",
+        "ArmourES" => "Armour/ES",
+        "CI_ES" => "CI",
+        "MaxBlock" => "Max Block",
+        _ => def
+    };
+
+    private static string HumanizeStatName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        string s = raw.StartsWith("Have", StringComparison.Ordinal) && raw.Length > 4 && char.IsUpper(raw[4])
+            ? raw[4..]
+            : raw;
+        var sb = new System.Text.StringBuilder(s.Length + 6);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (i > 0 && char.IsUpper(c) && char.IsLower(s[i - 1]))
+                sb.Append(' ');
+            sb.Append(c == '_' ? ' ' : c);
+        }
+        return sb.ToString().Trim();
     }
 
     private static string DescribeClusterSynergy(ArchetypeSeed seed, List<EvaluatedBuild> builds)

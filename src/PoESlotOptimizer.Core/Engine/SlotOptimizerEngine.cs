@@ -2054,7 +2054,7 @@ public sealed class SlotOptimizerEngine
                     if (!addedAnyNew) continue;
                     // Never drop mandatory pinned item-granted unique
                     foreach (var (pSl, pU) in pinnedUniquesBySlot) cliqueEq[pSl] = pU;
-                    string cLabel = $"Spectral Core ({sc.BridgeObject})";
+                    string cLabel = FormatBridgeDisplayName(sc.BridgeObject);
                     multiCandidates.Add(new MultiLinkCandidate(
                         winMainSlot, winner.SupportNames, new(), new(),
                         IsOneButton: true, ComboLabel: cLabel, OverrideUniques: cliqueEq));
@@ -4326,5 +4326,22 @@ public sealed class SlotOptimizerEngine
             PreferShieldBlock: preferShieldBlock && !forbidShield,
             GearTier: gearTier,
             ForbidShieldKeystones: forbidShield);
+    }
+
+    private static string FormatBridgeDisplayName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "Synergy";
+        string s = raw.StartsWith("Have", StringComparison.Ordinal) && raw.Length > 4 && char.IsUpper(raw[4])
+            ? raw[4..]
+            : raw;
+        var sb = new System.Text.StringBuilder(s.Length + 6);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (i > 0 && char.IsUpper(c) && char.IsLower(s[i - 1]))
+                sb.Append(' ');
+            sb.Append(c == '_' ? ' ' : c);
+        }
+        return sb.ToString().Trim();
     }
 }

@@ -1032,7 +1032,7 @@
                 <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,10">
                   <Grid ColumnDefinitions="*,Auto">
                     <StackPanel Grid.Column="0" Spacing="1">
-                      <TextBlock Classes="section" Text="LIVE BEFORE → AFTER CHARACTER TELEMETRY" />
+                      <TextBlock Classes="section" Text="BEFORE → AFTER COMPARISON" />
                       <TextBlock Classes="muted" FontSize="11.5" Text="{Binding OptAppliedSummaryText}" TextWrapping="Wrap" />
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -1626,7 +1626,7 @@
                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,16,8">
                       <TextBlock Text="Unique Slot Tax %:" VerticalAlignment="Center" Width="155" />
                       <NumericUpDown x:Name="SlotTaxNumeric" Width="120" Value="{Binding SlotTaxPct}" Minimum="0" Maximum="25" Increment="1" FormatString="0.0" ClipValueToMinMax="False"
-                                     ToolTip.Tip="DPS penalty per unique past two" />
+                                     ToolTip.Tip="Penalty per extra unique if defenses fall short" />
                     </StackPanel>
                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,16,8">
                       <TextBlock Text="Uncapped Res Tax:" VerticalAlignment="Center" Width="155" />
