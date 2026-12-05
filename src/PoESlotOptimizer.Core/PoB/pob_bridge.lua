@@ -5700,7 +5700,7 @@ local function handleExportAlgebraicIR()
         OVERRIDE = 4, MIN = 5, MAX = 6, LIST = 7
     }
 
-    local function extractAtomsFromModList(ml)
+    local function extractAtomsFromModList(ml, requireGlobalEffect)
         local atoms = {}
         if type(ml) ~= "table" then return atoms end
         for i = 1, #ml do
@@ -5709,11 +5709,13 @@ local function handleExportAlgebraicIR()
                 -- Two-actor fiber unwrap: project MinionModifier nested mods onto actor-tagged "Minion:<Stat>" atoms!
                 local effName = mod.name
                 local effMod = mod
+                local isMinionWrap = false
                 if mod.name == "MinionModifier" and type(mod.value) == "table" and type(mod.value.mod) == "table" then
                     local innerM = mod.value.mod
                     if type(innerM.name) == "string" and innerM.name ~= "" and OP_MAP[innerM.type or ""] ~= nil then
                         effName = "Minion:" .. innerM.name
                         effMod = innerM
+                        isMinionWrap = true
                     end
                 end
                 local op = OP_MAP[effMod.type or ""]
@@ -5732,17 +5734,24 @@ local function handleExportAlgebraicIR()
                     end
 
                     -- Preserve primary coupling tag (PerStat / Multiplier / Condition / StatThreshold / Limit)
-                    -- plus automatic generic detection of PoB ConvertTo / GainAs / TakenAs morphisms
+                    -- plus automatic generic detection of PoB GlobalEffect debuffs & ConvertTo / GainAs / TakenAs morphisms
                     local cKind = 0
                     local srcTag = ""
                     local divisor = 1
                     local negated = false
+                    local isEnemyDebuff = false
+                    local hasGlobalEffect = isMinionWrap
 
                     for ti = 1, #mod do
                         local t = mod[ti]
                         if type(t) == "table" and type(t.type) == "string" then
                             local tt = t.type
-                            if (tt == "PerStat" or tt == "PercentStat") and type(t.stat) == "string" then
+                            if tt == "GlobalEffect" then
+                                hasGlobalEffect = true
+                                if t.effectType == "Curse" or t.effectType == "Debuff" or t.effectType == "AuraDebuff" then
+                                    isEnemyDebuff = true
+                                end
+                            elseif (tt == "PerStat" or tt == "PercentStat") and type(t.stat) == "string" then
                                 cKind = 1
                                 srcTag = t.stat
                                 divisor = tonumber(t.div) or (tt == "PercentStat" and 100 or 1)
@@ -5774,6 +5783,9 @@ local function handleExportAlgebraicIR()
                             end
                         end
                     end
+                    if isEnemyDebuff and not effName:find("^Enemy:", 1) and not effName:find("^Minion:", 1) then
+                        effName = "Enemy:" .. effName
+                    end
 
                     -- Generic PoB morphism patterns (zero entity names): ConvertTo / GainAs / TakenAs
                     if cKind == 0 then
@@ -5800,8 +5812,9 @@ local function handleExportAlgebraicIR()
                     if type(val) ~= "number" or val ~= val or val == math.huge or val == -math.huge then val = 0 end
                     if type(divisor) ~= "number" or divisor ~= divisor or divisor == math.huge or divisor == -math.huge or divisor == 0 then divisor = 1 end
 
+                    -- Skip local-to-self skill mods when exporting UtilityGem global buffs/debuffs (e.g. Portal cast speed!)
                     -- Skip zero-value non-FLAG/non-LIST noise
-                    if op == 3 or op == 4 or op == 7 or val ~= 0 then
+                    if (not requireGlobalEffect or hasGlobalEffect) and (op == 3 or op == 4 or op == 7 or val ~= 0) then
                         -- Extract LIST sub-tag if useful (e.g. skillId or support name)
                         if op == 7 and srcTag == "" and type(mod.value) == "table" then
                             local hint = mod.value.skillName or mod.value.skillId or mod.value.name or mod.value.key
@@ -5926,7 +5939,7 @@ local function handleExportAlgebraicIR()
                     RequireSkillTypes = collectSkillTypeIds(usePayloadGe and ge2.requireSkillTypes or ge.requireSkillTypes),
                     ExcludeSkillTypes = collectSkillTypeIds(usePayloadGe and ge2.excludeSkillTypes or ge.excludeSkillTypes),
                     AddSkillTypes = collectSkillTypeIds(usePayloadGe and ge2.addSkillTypes or ge.addSkillTypes),
-                    Atoms = ok and extractAtomsFromModList(ml) or {}
+                    Atoms = ok and extractAtomsFromModList(ml, kind == "UtilityGem") or {}
                 })
             end
         end
@@ -6268,7 +6281,18 @@ local SENSITIVITY_PROBES = {
     { "Mana:INC", "Mana", "INC", 20, 0, 0 },
     { "PowerChargesMax:BASE", "PowerChargesMax", "BASE", 1, 0, 0 },
     { "FrenzyChargesMax:BASE", "FrenzyChargesMax", "BASE", 1, 0, 0 },
-    { "EnduranceChargesMax:BASE", "EnduranceChargesMax", "BASE", 1, 0, 0 }
+    { "EnduranceChargesMax:BASE", "EnduranceChargesMax", "BASE", 1, 0, 0 },
+    -- Enemy-debuff & two-actor minion/gem-level probes (for cotangent pullback onto Curses, Marks, Debuffs, Minions, +GemLevel)
+    { "Enemy:FireResist:BASE", "Enemy:FireResist", "BASE", -15, 0, 0 },
+    { "Enemy:ColdResist:BASE", "Enemy:ColdResist", "BASE", -15, 0, 0 },
+    { "Enemy:LightningResist:BASE", "Enemy:LightningResist", "BASE", -15, 0, 0 },
+    { "Enemy:ChaosResist:BASE", "Enemy:ChaosResist", "BASE", -15, 0, 0 },
+    { "Enemy:DamageTaken:INC", "Enemy:DamageTaken", "INC", 15, 0, 0 },
+    { "Enemy:PhysicalDamageTaken:INC", "Enemy:PhysicalDamageTaken", "INC", 15, 0, 0 },
+    { "Enemy:ProjectileDamageTaken:INC", "Enemy:ProjectileDamageTaken", "INC", 15, 0, 0 },
+    { "Minion:Damage:INC", "Minion:Damage", "INC", 25, 0, 0 },
+    { "Minion:Speed:INC", "Minion:Speed", "INC", 15, 0, 0 },
+    { "GemLevel:BASE", "GemProperty", "LIST", 1, 0, 0 }
 }
 
 local function handleCalcSensitivity(req)
@@ -6291,7 +6315,21 @@ local function handleCalcSensitivity(req)
 
     local sensSpecEnv = nil
     local function evalOutput(extraName, extraType, extraVal, extraFlags, extraKw)
-        local env, cP, cE, cM = calcs.initEnv(build, "CALCULATOR", nil, extraName and sensSpecEnv or nil)
+        local useSpecEnv = extraName and (extraName ~= "GemProperty") and sensSpecEnv or nil
+        local mainGemObj = nil
+        local origMainLvl = nil
+        if extraName == "GemProperty" and build.skillsTab and build.skillsTab.socketGroupList then
+            local g1 = build.skillsTab.socketGroupList[1]
+            if g1 and g1.gemList and g1.gemList[1] then
+                mainGemObj = g1.gemList[1]
+                origMainLvl = mainGemObj.level
+                mainGemObj.level = (origMainLvl or 20) + extraVal
+            end
+        end
+        local env, cP, cE, cM = calcs.initEnv(build, "CALCULATOR", nil, useSpecEnv)
+        if mainGemObj and origMainLvl ~= nil then
+            mainGemObj.level = origMainLvl
+        end
         if not extraName and cP and cE then
             sensSpecEnv = {
                 env = env,
@@ -6301,13 +6339,21 @@ local function handleCalcSensitivity(req)
                 accelerate = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skills = true }
             }
         end
-        if extraName then
-            local mdb = env.player.modDB
-            mdb:NewMod(extraName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
-            -- Mirror Min -> Max for flat added damage probes so average damage rises by exactly extraVal
-            if extraName:find("Min$", 1) then
-                local maxName = extraName:gsub("Min$", "Max")
-                mdb:NewMod(maxName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+        if extraName and extraName ~= "GemProperty" then
+            if extraName:find("^Enemy:", 1) and env.enemy and env.enemy.modDB then
+                local eStat = extraName:sub(7)
+                env.enemy.modDB:NewMod(eStat, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+            elseif extraName:find("^Minion:", 1) and env.minion and env.minion.modDB then
+                local mStat = extraName:sub(8)
+                env.minion.modDB:NewMod(mStat, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+            else
+                local mdb = env.player.modDB
+                mdb:NewMod(extraName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+                -- Mirror Min -> Max for flat added damage probes so average damage rises by exactly extraVal
+                if extraName:find("Min$", 1) then
+                    local maxName = extraName:gsub("Min$", "Max")
+                    mdb:NewMod(maxName, extraType, extraVal, "SensitivityProbe", extraFlags or 0, extraKw or 0)
+                end
             end
         end
         calcs.perform(env)
@@ -6356,6 +6402,8 @@ local function handleCalcSensitivity(req)
     local hasArm = (tonumber(baseOut.Armour) or 0) >= 80
     local hasEva = (tonumber(baseOut.Evasion) or 0) >= 80
     local hasBlk = (tonumber(baseOut.EffectiveBlockChance) or tonumber(baseOut.BlockChance) or 0) >= 1
+    local isMinionSk = sf.minion == true or (tonumber(baseOut.Minion and baseOut.Minion.CombinedDPS) or 0) > 1
+    local isProjSk = sf.projectile == true
 
     local dpsGrad, ehpGrad, mhGrad = {}, {}, {}
     for _, p in ipairs(SENSITIVITY_PROBES) do
@@ -6369,6 +6417,8 @@ local function handleCalcSensitivity(req)
             or (key == "Armour:INC" and not hasArm)
             or (key == "Evasion:INC" and not hasEva)
             or ((key == "BlockChance:BASE" or key == "SpellBlockChance:BASE") and not hasBlk)
+            or ((key == "Minion:Damage:INC" or key == "Minion:Speed:INC") and not isMinionSk)
+            or (key == "Enemy:ProjectileDamageTaken:INC" and not isProjSk)
         if not skip then
             local okP, d1, e1, m1 = pcall(evalOutput, mName, mType, delta, mFlags, mKw)
             if okP and d1 then

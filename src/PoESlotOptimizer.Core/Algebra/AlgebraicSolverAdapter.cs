@@ -93,6 +93,26 @@ public static class AlgebraicSolverAdapter
             jac.DpsPerUnit["CritChance:INC"] = 0.0016;
             jac.DpsPerUnit["CritChance:BASE"] = 0.032;
             jac.DpsPerUnit["CritMultiplier:BASE"] = 0.0038;
+            jac.DpsPerUnit["Enemy:SelfCritChance:BASE"] = 0.032;
+            jac.DpsPerUnit["Enemy:SelfCritMultiplier:BASE"] = 0.0038;
+        }
+
+        // Enemy-debuff, two-actor minion, and +GemLevel cotangent basis (matches live CalcSensitivity probes)
+        jac.DpsPerUnit["Enemy:DamageTaken:INC"] = 0.0085;
+        if (fFire > 0.08) jac.DpsPerUnit["Enemy:FireResist:BASE"] = -0.0135 * fFire;
+        if (fCold > 0.08) jac.DpsPerUnit["Enemy:ColdResist:BASE"] = -0.0135 * fCold;
+        if (fLight > 0.08) jac.DpsPerUnit["Enemy:LightningResist:BASE"] = -0.0135 * fLight;
+        if (fChaos > 0.08) jac.DpsPerUnit["Enemy:ChaosResist:BASE"] = -0.0135 * fChaos;
+        if (fEle > 0.08) jac.DpsPerUnit["Enemy:ElementalResist:BASE"] = -0.0135 * fEle;
+        if (fPhys > 0.12) jac.DpsPerUnit["Enemy:PhysicalDamageTaken:INC"] = 0.0090 * fPhys;
+        if (profile.IsProjectile) jac.DpsPerUnit["Enemy:ProjectileDamageTaken:INC"] = 0.0085;
+        if (profile.IsSpell || profile.IsDoT || profile.IsMinion) jac.DpsPerUnit["GemLevel:BASE"] = 0.115;
+        if (profile.IsMinion)
+        {
+            jac.DpsPerUnit["Minion:Damage:INC"] = 0.0028;
+            jac.DpsPerUnit["Minion:Speed:INC"] = 0.0065;
+            jac.DpsPerUnit["Minion:CritChance:INC"] = 0.0012;
+            jac.DpsPerUnit["Minion:CritMultiplier:BASE"] = 0.0028;
         }
 
         // Propagate PoB-measured skill-intrinsic resource-to-DPS elasticities (d ln DPS / d ln X)

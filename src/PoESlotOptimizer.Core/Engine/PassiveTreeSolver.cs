@@ -122,7 +122,9 @@ public sealed record TreeSolveDirective(
     int GearTier = 1,
     bool StrictAscendancy = false,
     bool ForbidShieldKeystones = false,
-    BuildConstraints? Constraints = null);
+    BuildConstraints? Constraints = null,
+    IReadOnlyDictionary<int, double>? LiveNodePullbackWeights = null,
+    string LiveJacobianKey = "");
 
 public sealed class AuraExport
 {
@@ -1174,7 +1176,8 @@ public sealed class PassiveTreeSolver
 
         string akKey = dir.AnchorKeystones is { Count: > 0 } ? string.Join(",", dir.AnchorKeystones) : "";
         string cKey = dir.Constraints is { HasAny: true, ApplyToNextDraft: true } ? dir.Constraints.Signature : "";
-        string solveKey = $"{profile.SkillName}|{effCtx.ContextKey}|{(effBuildAccuracy ? 1 : 0)}|{(buildClear ? 1 : 0)}|{(buildEhp ? 1 : 0)}|{akKey}|{dir.ScalingAxis}|{dir.ForceDefenseProfile}|{dir.TimelessConqueror}|{(dir.PreferShieldBlock ? 1 : 0)}|{(dir.PreferBrandLoop ? 1 : 0)}|{(dir.PreferTotemProxy ? 1 : 0)}|{dir.PreferredAscendancy}|{dir.GearTier}|{(dir.StrictAscendancy ? 1 : 0)}|{(dir.ForbidShieldKeystones ? 1 : 0)}|{cKey}";
+        string jKey = string.IsNullOrEmpty(dir.LiveJacobianKey) ? "" : dir.LiveJacobianKey;
+        string solveKey = $"{profile.SkillName}|{effCtx.ContextKey}|{(effBuildAccuracy ? 1 : 0)}|{(buildClear ? 1 : 0)}|{(buildEhp ? 1 : 0)}|{akKey}|{dir.ScalingAxis}|{dir.ForceDefenseProfile}|{dir.TimelessConqueror}|{(dir.PreferShieldBlock ? 1 : 0)}|{(dir.PreferBrandLoop ? 1 : 0)}|{(dir.PreferTotemProxy ? 1 : 0)}|{dir.PreferredAscendancy}|{dir.GearTier}|{(dir.StrictAscendancy ? 1 : 0)}|{(dir.ForbidShieldKeystones ? 1 : 0)}|{cKey}|{jKey}";
         if (_solveMemo.TryGetValue(solveKey, out var cachedSolve))
             return cachedSolve;
 
@@ -1213,6 +1216,14 @@ public sealed class PassiveTreeSolver
                 continue;
 
             double dps = baseDps;
+            if (dir.LiveNodePullbackWeights is { Count: > 0 })
+            {
+                double ascPull = 0.0;
+                foreach (var n in ap.Nodes)
+                    if (dir.LiveNodePullbackWeights.TryGetValue(n.Id, out double lw)) ascPull += lw;
+                if (Math.Abs(ascPull) > 1e-4)
+                    dps *= Math.Exp(Math.Clamp(ascPull * 0.35, -0.35, 0.45));
+            }
 
             double ascDefMult = 1.0;
             if (buildEhp)
@@ -1982,19 +1993,26 @@ public sealed class PassiveTreeSolver
 
                 var candVec = curVec;
                 double bonusLife = 0;
+                double livePullback = 0;
                 int cur = idx;
                 while (cur >= 0 && !allocated[cur])
                 {
                     candVec.AddInPlace(in nodeVec[cur]);
                     bonusLife += _mainNodes[cur].IncLife;
+                    if (directive.LiveNodePullbackWeights is { Count: > 0 }
+                        && directive.LiveNodePullbackWeights.TryGetValue(_mainNodes[cur].Id, out double lw))
+                        livePullback += lw;
                     cur = parent[cur];
                 }
 
                 var (newDps, _) = MatrixBuildScreener.EvaluateVector(profile, in candVec, ZeroDummyBaseline, 0, 0);
                 double dLog = Math.Log(Math.Max(1.0, newDps)) - logCur;
-                if (dLog <= 0) continue;
+                double effGain = livePullback > 0
+                    ? Math.Max(dLog, dLog * 0.55 + livePullback * 0.70)
+                    : dLog;
+                if (effGain <= 0) continue;
 
-                double sc = (dLog + bonusLife * 0.25) / d;
+                double sc = (effGain + bonusLife * 0.25) / d;
                 if (sc > bestScore)
                 {
                     bestScore = sc;

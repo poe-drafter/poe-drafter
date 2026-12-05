@@ -848,6 +848,30 @@ public sealed class SlotOptimizerEngine
                     profile, domainForSkill, supportLookup, stage1Baseline, settings.MaxSupports, maxBudget * 0.45, allowAwakened: true);
             }
 
+            // Build cotangent unique pullback multipliers from AlgebraicUniverse + FunctorEngine
+            // so uniques whose power lives in PoB's modifier graph (+GemLevel, Enemy debuffs, Minion mods,
+            // indirect enablers) enter Stage-1 beam search organically instead of being pruned by legacy ModFeatureVec.
+            Dictionary<string, double>? cotangentUniqueMult = null;
+            if (AlgebraicCategory is not null && candidateUniques.Count > 0)
+            {
+                var st1Jac = AlgebraicSolverAdapter.BuildProfileJacobian(
+                    profile, solvedTreeSpec?.DefenseProfile ?? "Armour", isCrit: !profile.IsDoT, buildEhp: settings.BuildEhp);
+                var uniMap = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var cu in candidateUniques)
+                {
+                    var uEnt = AlgebraicCategory.Universe.FindEntity("UniqueItem", cu.Name);
+                    if (uEnt is null) continue;
+                    double s = CotangentActionSpace.ScoreEntityCotangent(
+                        uEnt, AlgebraicCategory.Universe, st1Jac,
+                        profile.SkillModFlags, profile.SkillKeywordFlags,
+                        dpsWeight: 1.0, ehpWeight: settings.BuildEhp ? 0.25 : 0.08,
+                        functor: FunctorEngine);
+                    if (s > 0.04)
+                        uniMap[cu.Name] = Math.Exp(Math.Clamp(s, 0.0, 0.45));
+                }
+                if (uniMap.Count > 0) cotangentUniqueMult = uniMap;
+            }
+
             uniqueGemBudget = Math.Max(20.0, maxBudget - spec.GemUpgradeChaos);
             screenedAll = MatrixBuildScreener.ScreenBestShellsForTier(
                 profile, domainForSkill, supportLookup, candidateUniques,
@@ -858,7 +882,8 @@ public sealed class SlotOptimizerEngine
                 posterior: runPosteriorSnapshot,
                 ucbBeta: fastScreenOnly ? 0.0 : 0.45,
                 beamWidth: fastScreenOnly ? 2 : 4,
-                functorEngine: FunctorEngine);
+                functorEngine: FunctorEngine,
+                cotangentUniqueMult: cotangentUniqueMult);
 
             exportedStage1 = fastScreenOnly
                 ? new PhaseAStage1State(
@@ -1114,6 +1139,62 @@ public sealed class SlotOptimizerEngine
         var starterBaseline = settings.Baseline.CloneForTier(0, 20, 0);
         QueueEval("STARTER", starterSupports, new Dictionary<string, UniqueItemInfo>(), starterBaseline, "Body Armour");
 
+        // Unified Cotangent Action Space (Phase 2): discover highest-ROI low-cost auxiliary skills
+        // (curses, marks, debuffs, buffs, offerings, golems) purely from AlgebraicUniverse UtilityGem ModAtoms
+        // for EVERY skill (both Phase A and Phase B!) — zero hardcoded gem names!
+        var baselineAuxGroups = new List<SecondarySkillGroupRequest>();
+        var baselineAuxRoles = new List<string>();
+        double baselineAuxCostChaos = 0.0;
+        if (!settings.HasImportedCharacter && AlgebraicCategory is not null)
+        {
+            var auxJac = AlgebraicSolverAdapter.BuildProfileJacobian(
+                profile, solvedTreeSpec?.DefenseProfile ?? "Armour", isCrit: !profile.IsDoT, buildEhp: settings.BuildEhp);
+            var auxPicks = CotangentActionSpace.SelectOptimalAuxSkills(
+                AlgebraicCategory.Universe,
+                auxJac,
+                profile,
+                gemPricesByName: null,
+                shadowPriceLambda: 0.25,
+                maxAuxGroups: 2,
+                oneButtonOnly: settings.OneButtonOnly,
+                alreadyUsedSkillNames: [skill.Name]);
+            foreach (var ap in auxPicks)
+            {
+                baselineAuxGroups.Add(new SecondarySkillGroupRequest
+                {
+                    SkillGemName = ap.SkillGemName,
+                    SupportGemNames = new List<string>(ap.SupportGemNames),
+                    Slot = ap.SlotHint,
+                    IncludeInFullDPS = false
+                });
+                baselineAuxRoles.Add(ap.IsCurseOrMark ? (ap.IsAutomated ? "Auto Mark" : "Curse") : "Buff");
+                baselineAuxCostChaos += ap.EstimatedChaosCost;
+            }
+        }
+
+        static List<SecondarySkillGroupRequest>? AlignAuxSlots(List<SecondarySkillGroupRequest> aux, string mainSlot)
+        {
+            if (aux.Count == 0) return null;
+            var res = new List<SecondarySkillGroupRequest>(aux.Count);
+            var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { mainSlot, "Boots" };
+            string[] fallbacks = ["Gloves", "Helmet", "Weapon 2", "Weapon 1"];
+            foreach (var g in aux)
+            {
+                string sl = g.Slot;
+                if (taken.Contains(sl))
+                    sl = fallbacks.FirstOrDefault(f => !taken.Contains(f)) ?? "Gloves";
+                taken.Add(sl);
+                res.Add(new SecondarySkillGroupRequest
+                {
+                    SkillGemName = g.SkillGemName,
+                    SupportGemNames = new List<string>(g.SupportGemNames),
+                    Slot = sl,
+                    IncludeInFullDPS = g.IncludeInFullDPS
+                });
+            }
+            return res;
+        }
+
         // Target multi-basin & weapon-topology finalists evaluated at the honest tier & character level matching budget!
         int honestCharLvl = settings.HasImportedCharacter
             ? settings.Baseline.CharacterLevel
@@ -1122,7 +1203,65 @@ public sealed class SlotOptimizerEngine
         for (int i = 0; i < finalists.Count; i++)
         {
             var f = finalists[i];
-            QueueEval($"F_{i}", f.Shell.SupportNames, f.Shell.EquippedUniquesBySlot, targetBaseline, f.Shell.MainSkillSlot, null, f.TreeSpec, f.WeaponCat, f.UseTwoHand, f.OffhandMode);
+            var alignedAux = AlignAuxSlots(baselineAuxGroups, f.Shell.MainSkillSlot);
+            QueueEval($"F_{i}", f.Shell.SupportNames, f.Shell.EquippedUniquesBySlot, targetBaseline, f.Shell.MainSkillSlot, alignedAux, f.TreeSpec, f.WeaponCat, f.UseTwoHand, f.OffhandMode);
+        }
+
+        // Phase 3 Shadow-Price Multi-Tier Decision (lambda = 0.65 Value Frontier):
+        // Treat GearTier + optional endgame layers as decision variables instead of frozen Tier-3 constants!
+        // Queued inside the SAME single Stage-2 PoB batch (zero extra round-trip, ~2 ms via specEnv).
+        MatrixBuildScreener.ScreenedShell? valueTierShell = null;
+        Dictionary<string, UniqueItemInfo>? valueTierUniques = null;
+        SolvedTreeSpec? valueTierTree = null;
+        List<SecondarySkillGroupRequest>? valueTierAux = null;
+        var valueTierSpec = GetTierSpec(600.0); // Tier 1: Map rare (40c), Lv20/20 gems, zero Watcher's Eye/Enlighten/Eldritch tax
+        int valueCharLvl = Math.Min(92, honestCharLvl);
+        if (!settings.HasImportedCharacter && spec.GearTier >= 2 && finalists.Count > 0 && solvedTreeSpec is not null)
+        {
+            var tierDecisions = CotangentActionSpace.BuildShadowPriceTierDecisions(maxBudget, settings.UseMaxBudget, divRate);
+            var valDec = tierDecisions.FirstOrDefault(d => d.GearTier == 1 && !d.IncludeEndgameLayers);
+            if (valDec is not null)
+            {
+                // Pick the highest-DPS finalist shell whose uniques fit cleanly inside the Value shadow-price budget
+                var pickF = finalists
+                    .OrderByDescending(f => f.Shell.TotalCostChaos <= valDec.MaxUniqueBudgetChaos ? 1 : 0)
+                    .ThenByDescending(f => f.Shell.MatrixEstimatedDps / Math.Pow(Math.Max(20.0, f.Shell.TotalCostChaos + 40.0), 0.65))
+                    .First();
+                valueTierShell = pickF.Shell;
+                valueTierUniques = new Dictionary<string, UniqueItemInfo>(StringComparer.OrdinalIgnoreCase);
+                double valSpent = 0.0;
+                foreach (var (uSl, uItem) in valueTierShell.EquippedUniquesBySlot.OrderBy(kv => kv.Value.ChaosPrice))
+                {
+                    bool isPinned = pinnedUniquesBySlot.ContainsKey(uSl);
+                    if (isPinned || (uItem.ChaosPrice <= valDec.MaxUniqueBudgetChaos * 0.65 && valSpent + uItem.ChaosPrice <= valDec.MaxUniqueBudgetChaos))
+                    {
+                        valueTierUniques[uSl] = uItem;
+                        valSpent += uItem.ChaosPrice;
+                    }
+                }
+                // Strip optional endgame layers (Watcher's Eye, Enlighten 3, Eldritch) on the Value tree clone!
+                var baseValTree = pickF.TreeSpec ?? solvedTreeSpec;
+                var strippedJewels = new Dictionary<int, string>();
+                foreach (var (jnId, jRaw) in baseValTree.SocketedJewels)
+                {
+                    if (!jRaw.Contains("Watcher's Eye", StringComparison.OrdinalIgnoreCase))
+                        strippedJewels[jnId] = jRaw;
+                }
+                valueTierTree = baseValTree.WithAuras(baseValTree.AuraGemNames, "|V1");
+                valueTierTree.AuraEnlightenLevel = 0;
+                valueTierTree.SocketedJewels = strippedJewels;
+                valueTierTree.EldritchImplicitsBySlot = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+                valueTierTree.EldritchSummary = "";
+                valueTierTree.WatchersEyeLabel = "";
+                valueTierTree.WatchersEyeChaosPrice = 0.0;
+                string valMainSlot = valueTierShell.MainSkillSlot != "Body Armour" && !valueTierUniques.ContainsKey(valueTierShell.MainSkillSlot)
+                    ? "Body Armour"
+                    : valueTierShell.MainSkillSlot;
+                valueTierShell = valueTierShell with { MainSkillSlot = valMainSlot };
+                valueTierAux = AlignAuxSlots(baselineAuxGroups, valMainSlot);
+                var valBaseline = settings.Baseline.CloneForTier(1, valueTierSpec.GemLevel, valueTierSpec.GemQuality, valueCharLvl);
+                QueueEval("VALUE_TIER", valueTierShell.SupportNames, valueTierUniques, valBaseline, valMainSlot, valueTierAux, valueTierTree, pickF.WeaponCat, pickF.UseTwoHand, pickF.OffhandMode);
+            }
         }
 
         if (pendingBatch.Count > 0)
@@ -1287,24 +1426,25 @@ public sealed class SlotOptimizerEngine
 
                 var emDomain = features.BuildSkillDomain(profile, gearTier: spec.GearTier, context: emCtx);
 
-                // Strictly bounded 1-step differentiable tangent refresh (emDepth == 0 only, never loops!):
-                // When the Round-1 winning build has intrinsic resource scaling OR equips a unique introducing
-                // a PerStat/Multiplier/Override state-coupling transform, probe PoB's local Jacobian J(x_1) once
-                // and pull it back onto candidate uniques so phase-shift synergies (e.g., resource -> DPS) emerge
-                // automatically with zero hardcoded item/skill logic.
-                if (emDepth == 0 && AlgebraicCategory is not null && winner.EquippedUniquesBySlot.Count > 0
-                    && (profile.HasIntrinsicResourceScaling
-                        || AlgebraicSolverAdapter.HasStateCouplingTransform(winner.EquippedUniquesBySlot.Values.Select(u => u.Name), AlgebraicCategory)))
+                // Phase 4 Unified Live-Jacobian Alternating Fixed-Point Probe (emDepth == 0 only, cached in SQLite!):
+                // Probes PoB's exact local sensitivity J(x_1) (player + enemy-debuff + minion + gem-level basis)
+                // and pulls it back simultaneously onto:
+                //   1) Candidate uniques (cotangent pullback + resource-coupling widening),
+                //   2) Auxiliary skills (exact PoB-measured Curse/Mark/Buff/Offering selection),
+                //   3) Passive Tree + Ascendancy (live-Jacobian Steiner node pullback!).
+                string liveSensCacheKey = "";
+                if (emDepth == 0 && AlgebraicCategory is not null)
                 {
                     try
                     {
                         var eqNamesSens = winner.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.Name);
-                        string sensKey = EvalCacheRepository.ComputeEvalKey(
+                        var sensAux = AlignAuxSlots(baselineAuxGroups, winner.MainSkillSlot);
+                        liveSensCacheKey = EvalCacheRepository.ComputeEvalKey(
                             EvalCacheRepository.ComputeBaselineHash(pobVersion, targetBaseline),
                             skill.Name, winner.SupportNames, eqNamesSens, emWepClass, winner.MainSkillSlot,
-                            null, solvedTreeSpec?.TreeHash, useTwoHand: emUse2H, offhandMode: emOffhand);
+                            sensAux, solvedTreeSpec?.TreeHash, useTwoHand: emUse2H, offhandMode: emOffhand);
 
-                        if (_cache is not null && _cache.TryGetSensitivity(sensKey, out var cachedJac) && cachedJac is not null)
+                        if (_cache is not null && _cache.TryGetSensitivity(liveSensCacheKey, out var cachedJac) && cachedJac is not null)
                         {
                             emLiveJacobian = cachedJac;
                         }
@@ -1318,6 +1458,7 @@ public sealed class SlotOptimizerEngine
                                 GrantedSkillLevel = skill.GrantedSkillLevel,
                                 SupportGemNames = winner.SupportNames,
                                 MainSkillSlot = winner.MainSkillSlot,
+                                SecondaryGroups = sensAux ?? new List<SecondarySkillGroupRequest>(),
                                 EquippedUniqueRawBySlot = winner.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
                                 WeaponBaseCategory = emWepClass,
                                 UseTwoHandBaseline = emUse2H,
@@ -1327,7 +1468,7 @@ public sealed class SlotOptimizerEngine
                             };
                             emLiveJacobian = await _pob.CalcSensitivityAsync(sensReq, useCurrentBuild: false, ct);
                             if (emLiveJacobian is { Success: true })
-                                _cache?.PutSensitivity(sensKey, emLiveJacobian);
+                                _cache?.PutSensitivity(liveSensCacheKey, emLiveJacobian);
                         }
                     }
                     catch
@@ -1338,6 +1479,57 @@ public sealed class SlotOptimizerEngine
 
                 AlgebraicSolverAdapter.ApplySkillElasticityPullbackToDomain(emDomain, profile, AlgebraicCategory, emLiveJacobian);
                 AlgebraicSolverAdapter.ApplyConstraintLagrangianPullbackToDomain(emDomain, profile, AlgebraicCategory, settings.Constraints);
+
+                // Re-score aux skills and uniques using the exact live PoB Jacobian J(x_1)
+                Dictionary<string, double>? emCotangentUniqueMult = null;
+                if (emDepth == 0 && AlgebraicCategory is not null && emLiveJacobian is { Success: true })
+                {
+                    if (!settings.HasImportedCharacter)
+                    {
+                        var liveAuxPicks = CotangentActionSpace.SelectOptimalAuxSkills(
+                            AlgebraicCategory.Universe,
+                            emLiveJacobian,
+                            profile,
+                            gemPricesByName: null,
+                            shadowPriceLambda: 0.25,
+                            maxAuxGroups: 2,
+                            oneButtonOnly: settings.OneButtonOnly,
+                            alreadyUsedSkillNames: [skill.Name]);
+                        if (liveAuxPicks.Count > 0)
+                        {
+                            baselineAuxGroups.Clear();
+                            baselineAuxRoles.Clear();
+                            baselineAuxCostChaos = 0.0;
+                            foreach (var ap in liveAuxPicks)
+                            {
+                                baselineAuxGroups.Add(new SecondarySkillGroupRequest
+                                {
+                                    SkillGemName = ap.SkillGemName,
+                                    SupportGemNames = new List<string>(ap.SupportGemNames),
+                                    Slot = ap.SlotHint,
+                                    IncludeInFullDPS = false
+                                });
+                                baselineAuxRoles.Add(ap.IsCurseOrMark ? (ap.IsAutomated ? "Auto Mark" : "Curse") : "Buff");
+                                baselineAuxCostChaos += ap.EstimatedChaosCost;
+                            }
+                        }
+                    }
+
+                    var liveUniMap = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var cu in emCandidatePool)
+                    {
+                        var uEnt = AlgebraicCategory.Universe.FindEntity("UniqueItem", cu.Name);
+                        if (uEnt is null) continue;
+                        double s = CotangentActionSpace.ScoreEntityCotangent(
+                            uEnt, AlgebraicCategory.Universe, emLiveJacobian,
+                            profile.SkillModFlags, profile.SkillKeywordFlags,
+                            dpsWeight: 1.0, ehpWeight: settings.BuildEhp ? 0.25 : 0.08,
+                            functor: FunctorEngine);
+                        if (s > 0.04)
+                            liveUniMap[cu.Name] = Math.Exp(Math.Clamp(s, 0.0, 0.45));
+                    }
+                    if (liveUniMap.Count > 0) emCotangentUniqueMult = liveUniMap;
+                }
 
                 // If the live 1-step tangent revealed an item-induced resource->DPS coupling not present at baseline,
                 // widen the EM unique pool once using the pullback-enriched domain so resource-stacking uniques can compete.
@@ -1362,7 +1554,9 @@ public sealed class SlotOptimizerEngine
                     pinnedSeedUniques: pinnedUniquesBySlot.Count > 0 ? pinnedUniquesBySlot : null,
                     posterior: emPosterior,
                     ucbBeta: 0.0,
-                    beamWidth: 4);
+                    beamWidth: 4,
+                    functorEngine: FunctorEngine,
+                    cotangentUniqueMult: emCotangentUniqueMult);
 
                 double winSurpriseRatio = 1.0;
                 if (refShell is not null && refEval is not null && string.Equals(solvedTreeHash, refTreeHash, StringComparison.Ordinal)
@@ -1397,7 +1591,36 @@ public sealed class SlotOptimizerEngine
                     iterCandidates.Add((gc, solvedTreeSpec));
 
                 // Coupled Tree <-> Gear alternation on the current winning uniques (including dynamic weapon-class re-projection
-                // so equipping a Sword/Axe/Staff/Claw unique unlocks its exact matching weapon passives & supports!)
+                // AND Phase-4 live-Jacobian cotangent tree pullback so Ascendancy + Steiner tree co-evolve with actual gear!)
+                if (treeSolver is not null && activeSeed is null && emDepth == 0 && AlgebraicCategory is not null && emLiveJacobian is { Success: true })
+                {
+                    var liveNodeWeights = CotangentActionSpace.ComputeLiveNodePullbackWeights(
+                        AlgebraicCategory.Universe, emLiveJacobian,
+                        profile.SkillModFlags, profile.SkillKeywordFlags, settings.BuildEhp);
+                    if (liveNodeWeights.Count > 0)
+                    {
+                        var liveTreeDir = new TreeSolveDirective(
+                            PreferShieldBlock: emCtx.UsesShield && settings.BuildEhp,
+                            GearTier: spec.GearTier,
+                            ForbidShieldKeystones: !emCtx.UsesShield,
+                            Constraints: settings.Constraints,
+                            LiveNodePullbackWeights: liveNodeWeights,
+                            LiveJacobianKey: liveSensCacheKey);
+                        var liveTreeRes = treeSolver.SolveBestTreeForSkill(
+                            profile,
+                            buildAccuracy: settings.BuildAccuracy,
+                            buildClear: settings.BuildClear,
+                            buildEhp: settings.BuildEhp,
+                            directive: liveTreeDir,
+                            context: emCtx);
+                        if (!string.Equals(liveTreeRes.TreeSpec.TreeHash, solvedTreeHash, StringComparison.Ordinal)
+                            && !visitedStates.Contains(StateIdentity(liveTreeRes.TreeSpec.TreeHash, winner)))
+                        {
+                            iterCandidates.Add((winner, liveTreeRes.TreeSpec));
+                        }
+                    }
+                }
+
                 if (treeSolver is not null && activeSeed is null && winner.EquippedUniquesBySlot.Count > 0)
                 {
                     var inferredDirective = InferTreeDirectiveFromEquippedUniques(winner.EquippedUniquesBySlot, features, spec.GearTier, settings.BuildEhp, useTwoHand, offhandMode);
@@ -1442,10 +1665,11 @@ public sealed class SlotOptimizerEngine
                     var (candShell, candTree) = iterCandidates[ri];
                     visitedStates.Add(StateIdentity(candTree?.TreeHash, candShell));
 
+                    var emAux = AlignAuxSlots(baselineAuxGroups, candShell.MainSkillSlot);
                     string emCk = EvalCacheRepository.ComputeEvalKey(
                         emHash, skill.Name, candShell.SupportNames,
                         candShell.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.Name),
-                        weaponCat, candShell.MainSkillSlot, null, candTree?.TreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
+                        weaponCat, candShell.MainSkillSlot, emAux, candTree?.TreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
 
                     if (_cache is not null && _cache.TryGetEval(emCk, out var cachedEm) && cachedEm is not null)
                     {
@@ -1461,6 +1685,7 @@ public sealed class SlotOptimizerEngine
                 GrantedSkillLevel = skill.GrantedSkillLevel,
                             SupportGemNames = candShell.SupportNames,
                             MainSkillSlot = candShell.MainSkillSlot,
+                            SecondaryGroups = emAux ?? new List<SecondarySkillGroupRequest>(),
                             EquippedUniqueRawBySlot = candShell.EquippedUniquesBySlot.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
                             WeaponBaseCategory = weaponCat,
                             UseTwoHandBaseline = useTwoHand,
@@ -1627,7 +1852,8 @@ public sealed class SlotOptimizerEngine
             foreach (var slotKey in prunedUniques.Keys)
             {
                 var without = prunedUniques.Where(kv => kv.Key != slotKey).ToDictionary(kv => kv.Key, kv => kv.Value);
-                string ck = EvalCacheRepository.ComputeEvalKey(targetHash, skill.Name, winner.SupportNames, without.ToDictionary(kv => kv.Key, kv => kv.Value.Name), weaponCat, winMainSlot, null, solvedTreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
+                var looAux = AlignAuxSlots(baselineAuxGroups, winMainSlot);
+                string ck = EvalCacheRepository.ComputeEvalKey(targetHash, skill.Name, winner.SupportNames, without.ToDictionary(kv => kv.Key, kv => kv.Value.Name), weaponCat, winMainSlot, looAux, solvedTreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
                 if (_cache is not null && _cache.TryGetEval(ck, out var cached) && cached is not null)
                 {
                     looResults[slotKey] = cached;
@@ -1642,6 +1868,7 @@ public sealed class SlotOptimizerEngine
                 GrantedSkillLevel = skill.GrantedSkillLevel,
                         SupportGemNames = winner.SupportNames,
                         MainSkillSlot = winMainSlot,
+                        SecondaryGroups = looAux ?? new List<SecondarySkillGroupRequest>(),
                         EquippedUniqueRawBySlot = without.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
                         WeaponBaseCategory = weaponCat,
                         UseTwoHandBaseline = useTwoHand,
@@ -1722,7 +1949,8 @@ public sealed class SlotOptimizerEngine
             {
                 var backupUniques = new Dictionary<string, UniqueItemInfo>(prunedUniques);
                 foreach (var d in deadSlots) prunedUniques.Remove(d.Slot);
-                string ck = EvalCacheRepository.ComputeEvalKey(targetHash, skill.Name, winner.SupportNames, prunedUniques.ToDictionary(kv => kv.Key, kv => kv.Value.Name), weaponCat, winMainSlot, null, solvedTreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
+                var cleanAux = AlignAuxSlots(baselineAuxGroups, winMainSlot);
+                string ck = EvalCacheRepository.ComputeEvalKey(targetHash, skill.Name, winner.SupportNames, prunedUniques.ToDictionary(kv => kv.Key, kv => kv.Value.Name), weaponCat, winMainSlot, cleanAux, solvedTreeHash, useTwoHand: useTwoHand, offhandMode: offhandMode);
                 PoBEvalResult? cleanEv = null;
                 if (_cache is null || !_cache.TryGetEval(ck, out cleanEv) || cleanEv is null)
                 {
@@ -1736,6 +1964,7 @@ public sealed class SlotOptimizerEngine
                 GrantedSkillLevel = skill.GrantedSkillLevel,
                             SupportGemNames = winner.SupportNames,
                             MainSkillSlot = winMainSlot,
+                            SecondaryGroups = cleanAux ?? new List<SecondarySkillGroupRequest>(),
                             EquippedUniqueRawBySlot = prunedUniques.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
                             WeaponBaseCategory = weaponCat,
                             UseTwoHandBaseline = useTwoHand,
@@ -1777,8 +2006,14 @@ public sealed class SlotOptimizerEngine
         }
 
         // 5. STAGE 2c — Typed-Matrix Producer-Consumer Factor Graph + Clear Shell + Multi-Link Companion Composer
-        var chosenSecondaryGroups = new List<SecondarySkillGroupRequest>();
-        var chosenSecondaryRoles = new List<string>();
+        var alignedWinAux = AlignAuxSlots(baselineAuxGroups, winMainSlot);
+        var chosenSecondaryGroups = alignedWinAux is not null
+            ? new List<SecondarySkillGroupRequest>(alignedWinAux)
+            : new List<SecondarySkillGroupRequest>();
+        var chosenSecondaryRoles = alignedWinAux is not null
+            ? new List<string>(baselineAuxRoles)
+            : new List<string>();
+        winTotalCost += baselineAuxCostChaos;
         bool isOneButtonBuild = true;
         string chosenComboLabel = "";
         int chosenStageCount = 0;
@@ -2320,6 +2555,54 @@ public sealed class SlotOptimizerEngine
         // (preserving mandatory Factor Graph combos, Manaforged/Triggers, top Bilinear Subspace, and best Defensive Basin!)
         if (multiCandidates.Count > 4)
             multiCandidates = multiCandidates.Take(4).ToList();
+
+        // Ensure Stage-2c candidates inherit non-conflicting cotangent aux skills (Curse/Mark + Buff)
+        // so defensive basins, spectral cores, and stat pivots compete apples-to-apples against winEval!
+        if (baselineAuxGroups.Count > 0 && multiCandidates.Count > 0)
+        {
+            for (int mi = 0; mi < multiCandidates.Count; mi++)
+            {
+                var mc = multiCandidates[mi];
+                var usedSlots = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { mc.MainSlot, "Boots" };
+                var usedGems = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { skill.Name };
+                foreach (var sg in mc.Secondaries)
+                {
+                    usedSlots.Add(sg.Slot);
+                    usedGems.Add(sg.SkillGemName);
+                }
+                bool alreadyHasCurseRole = mc.Roles.Any(r =>
+                    r.Contains("Mark", StringComparison.OrdinalIgnoreCase)
+                    || r.Contains("Curse", StringComparison.OrdinalIgnoreCase)
+                    || r.Contains("Hex", StringComparison.OrdinalIgnoreCase));
+                var mergedSecs = new List<SecondarySkillGroupRequest>(mc.Secondaries);
+                var mergedRoles = new List<string>(mc.Roles);
+                string[] fallbacks = ["Gloves", "Helmet", "Weapon 2", "Weapon 1"];
+                for (int ai = 0; ai < baselineAuxGroups.Count; ai++)
+                {
+                    var ag = baselineAuxGroups[ai];
+                    string aRole = ai < baselineAuxRoles.Count ? baselineAuxRoles[ai] : "Utility";
+                    bool isCurseAux = aRole.Contains("Mark", StringComparison.OrdinalIgnoreCase) || aRole.Contains("Curse", StringComparison.OrdinalIgnoreCase);
+                    if (isCurseAux && alreadyHasCurseRole) continue;
+                    if (usedGems.Contains(ag.SkillGemName)) continue;
+                    string sl = usedSlots.Contains(ag.Slot)
+                        ? (fallbacks.FirstOrDefault(f => !usedSlots.Contains(f)) ?? "")
+                        : ag.Slot;
+                    if (string.IsNullOrEmpty(sl)) continue;
+                    usedSlots.Add(sl);
+                    usedGems.Add(ag.SkillGemName);
+                    mergedSecs.Add(new SecondarySkillGroupRequest
+                    {
+                        SkillGemName = ag.SkillGemName,
+                        SupportGemNames = new List<string>(ag.SupportGemNames),
+                        Slot = sl,
+                        IncludeInFullDPS = ag.IncludeInFullDPS
+                    });
+                    mergedRoles.Add(aRole);
+                }
+                if (mergedSecs.Count != mc.Secondaries.Count)
+                    multiCandidates[mi] = mc with { Secondaries = mergedSecs, Roles = mergedRoles };
+            }
+        }
 
         if (multiCandidates.Count > 0)
         {
@@ -3126,14 +3409,14 @@ public sealed class SlotOptimizerEngine
             skill, winEval, winner.SupportNames, chosenSecondaryGroups, prunedUniques.Values,
             solvedTreeSpec, isOneButtonBuild, sustainUptime, chosenComboLabel);
 
-        return (new List<EvaluatedBuild>
+        var outputBuilds = new List<EvaluatedBuild>
         {
             new EvaluatedBuild
             {
                 Id = skill.Name,
                 SkillName = skill.Name,
                 Archetype = archetypeDisplay,
-                BudgetTierLabel = settings.UseMaxBudget ? FormatBudgetLabel(maxBudget, divRate) : "Uncapped",
+                BudgetTierLabel = settings.UseMaxBudget ? FormatBudgetLabel(maxBudget, divRate) : "Endgame",
                 BudgetCeilingChaos = maxBudget,
                 TotalCostChaos = Math.Round(winTotalCost, 1),
                 TotalCostDivines = Math.Round(winTotalCost / divRate, 2),
@@ -3215,7 +3498,198 @@ public sealed class SlotOptimizerEngine
                 MainGemLevel = spec.GemLevel,
                 MainGemQuality = spec.GemQuality
             }
-        }, exportedStage1);
+        };
+
+        // Emit Shadow-Price Value Frontier sibling (Tier 1, lambda = 0.65) during uncapped, unseeded sweeps
+        // when it genuinely dominates on DPS-per-Chaos at < 55% of the Endgame cost while staying feasible!
+        if (!fastScreenOnly && !settings.UseMaxBudget && activeSeed is null && string.IsNullOrWhiteSpace(settings.SkillFilter)
+            && valueTierShell is not null && valueTierUniques is not null && valueTierTree is not null
+            && verifiedByKey.TryGetValue("VALUE_TIER", out var valEv) && valEv.Success)
+        {
+            double valCost = ComputeBuildEffectiveCost(
+                skill, valueTierShell.SupportNames, valueTierShell.MainSkillSlot, valueTierUniques,
+                supportLookup, valueTierSpec, divRate, settings, useTwoHand, offhandMode, valueTierTree)
+                + baselineAuxCostChaos;
+            double valEff = ComputeEffectiveDps(valEv, valueTierUniques.Values, settings, skill.Name, valueTierShell.SupportNames);
+            double valMinRes = Math.Min(valEv.FireResist, Math.Min(valEv.ColdResist, valEv.LightningResist));
+            bool valManaOk = valEv.ManaUnreserved >= 0 && (valEv.ManaCost <= 1.0 || valEv.ManaUnreserved >= valEv.ManaCost);
+            bool valConstraintsOk = settings.Constraints.ComputeFeasibilityMultiplier(valEv) >= 0.95;
+            double valDpsPerC = valEff / Math.Max(15.0, valCost);
+            double winDpsPerC = winEffDps / Math.Max(15.0, winTotalCost);
+
+            if (valCost < winTotalCost * 0.55
+                && valEff >= 40_000.0
+                && valDpsPerC > winDpsPerC * 1.25
+                && valMinRes >= 70.0
+                && valManaOk
+                && valConstraintsOk
+                && valEv.EffectiveHealthPool >= 10_000.0
+                && valEv.PhysMaxHit >= 2_500.0
+                && valEv.EleMaxHit >= 6_000.0)
+            {
+                var (valFeas, valWarn, valSustain) = EvaluateFeasibility(valEv, skill, valueTierUniques.Values, settings, valueTierShell.SupportNames);
+                var (valRecPct, valRecScore, _, _) = ComputeEhpRecoverySustain(valEv);
+                var valSurv = BuildFeelEvaluator.ComputeSurvivability(valEv, valRecScore);
+                var valSecGroups = valueTierAux ?? new List<SecondarySkillGroupRequest>();
+                var valFeel = BuildFeelEvaluator.Evaluate(
+                    skill, valEv, valueTierShell.SupportNames, valSecGroups, valueTierUniques.Values,
+                    valueTierTree, true, valSustain, "Budget");
+                var valSlots = new List<SlotChoice>
+                {
+                    new()
+                    {
+                        Slot = $"Main ({valueTierShell.MainSkillSlot})",
+                        Name = $"{skill.Name} + {string.Join(" + ", valueTierShell.SupportNames)}",
+                        Kind = "Skill + Supports",
+                        ChaosPrice = Math.Round(skill.ChaosPrice + valueTierShell.SupportNames.Sum(s => GetSupportPrice(s, supportLookup)) + valueTierSpec.GemUpgradeChaos, 1),
+                        Notes = $"Lv{valueTierSpec.GemLevel}/{valueTierSpec.GemQuality} • Tier 2 Map budget"
+                    }
+                };
+                foreach (var (uSl, uIt) in valueTierUniques)
+                {
+                    var (effP, inc6L) = GetUniqueEffectivePrice(uIt, uSl, valueTierShell.MainSkillSlot, valueTierShell.SupportNames.Count, divRate);
+                    valSlots.Add(new SlotChoice
+                    {
+                        Slot = uSl,
+                        Name = uIt.Name,
+                        Kind = "Unique",
+                        ChaosPrice = Math.Round(effP, 1),
+                        ListingCount = uIt.ListingCount,
+                        Notes = inc6L ? "Includes 6-link cost" : ""
+                    });
+                }
+                if (!valueTierUniques.ContainsKey("Weapon 1"))
+                {
+                    valSlots.Add(new SlotChoice
+                    {
+                        Slot = "Weapon 1",
+                        Name = valueTierSpec.RareLabel,
+                        Kind = "Baseline Rare",
+                        ChaosPrice = valueTierSpec.RareWeaponChaos,
+                        Notes = "Map-tier crafted rare weapon"
+                    });
+                }
+                foreach (var sg in valSecGroups)
+                {
+                    valSlots.Add(new SlotChoice
+                    {
+                        Slot = $"Utility ({sg.Slot})",
+                        Name = sg.SupportGemNames.Count > 0 ? $"{sg.SkillGemName} + {string.Join(" + ", sg.SupportGemNames)}" : sg.SkillGemName,
+                        Kind = "Utility",
+                        ChaosPrice = 1.0 + sg.SupportGemNames.Count,
+                        Notes = "Combat utility link"
+                    });
+                }
+                var valSkillGroups = new List<SkillGroupSummary>
+                {
+                    new()
+                    {
+                        Role = $"Main {valueTierShell.SupportNames.Count + 1}L",
+                        Slot = valueTierShell.MainSkillSlot,
+                        ActiveSkill = skill.Name,
+                        Supports = new List<string>(valueTierShell.SupportNames),
+                        PoBDps = valEv.CombinedDps
+                    }
+                };
+                for (int si = 0; si < valSecGroups.Count; si++)
+                {
+                    var sg = valSecGroups[si];
+                    valSkillGroups.Add(new SkillGroupSummary
+                    {
+                        Role = si < baselineAuxRoles.Count ? baselineAuxRoles[si] : "Utility",
+                        Slot = sg.Slot,
+                        ActiveSkill = sg.SkillGemName,
+                        Supports = new List<string>(sg.SupportGemNames)
+                    });
+                }
+
+                outputBuilds.Add(new EvaluatedBuild
+                {
+                    Id = $"{skill.Name}|value",
+                    SkillName = skill.Name,
+                    Archetype = archetypeDisplay,
+                    BudgetTierLabel = "Budget",
+                    BudgetCeilingChaos = valCost,
+                    TotalCostChaos = Math.Round(valCost, 1),
+                    TotalCostDivines = Math.Round(valCost / divRate, 2),
+                    UniqueSlotsUsed = valueTierUniques.Count,
+                    TotalSlotsUsed = 1 + valueTierShell.SupportNames.Count + valueTierUniques.Count + valSecGroups.Sum(g => 1 + g.SupportGemNames.Count),
+                    PoBDps = valEv.CombinedDps,
+                    EffectiveDps = valEff,
+                    SkillDpsBreakdown = valEv.SkillDpsBreakdown.ToList(),
+                    ScalingElasticity = Math.Round(elasticity, 3),
+                    ScalingMultPer10x = scalingMult,
+                    Life = valEv.Life,
+                    EnergyShield = valEv.EnergyShield,
+                    Ward = valEv.Ward,
+                    EffectiveHealthPool = valEv.EffectiveHealthPool,
+                    PhysMaxHit = valEv.PhysMaxHit,
+                    EleMaxHit = valEv.EleMaxHit,
+                    ChaosMaxHit = valEv.ChaosMaxHit,
+                    MinMaxHit = valSurv.MinRawMaxHit,
+                    SurvivabilityScore = Math.Round(valSurv.SurvivabilityScore, 2),
+                    HitChance = valEv.HitChance,
+                    ManaCost = valEv.ManaCost,
+                    ManaUnreserved = valEv.ManaUnreserved,
+                    LifeCost = valEv.LifeCost,
+                    EsCost = valEv.EsCost,
+                    SustainUptimePct = Math.Round(valSustain * 100.0, 0),
+                    EhpRecoveryPctPerSec = Math.Round(valRecPct, 1),
+                    MovementSpeedPct = Math.Round((valEv.MovementSpeedMod - 1.0) * 100.0, 0),
+                    BlockChance = Math.Round(valEv.BlockChance, 0),
+                    SpellBlockChance = Math.Round(valEv.SpellBlockChance, 0),
+                    WeaponTopologyLabel = weaponTopologyLabel,
+                    IsOneButton = true,
+                    IsFeasible = valFeas,
+                    FeasibilityWarnings = valWarn,
+                    MinEleRes = valMinRes,
+                    ChaosResist = valEv.ChaosResist,
+                    SpellSuppressChance = valEv.SpellSuppressChance,
+                    FreezeAvoidChance = valEv.FreezeAvoidChance,
+                    ShockAvoidChance = valEv.ShockAvoidChance,
+                    IgniteAvoidChance = valEv.IgniteAvoidChance,
+                    StunAvoidChance = valEv.StunAvoidChance,
+                    CorruptedBloodImmune = valEv.CorruptedBloodImmune,
+                    BleedAvoidChance = valEv.BleedAvoidChance,
+                    PoisonAvoidChance = valEv.PoisonAvoidChance,
+                    IsMinionBuild = skill.IsMinion,
+                    CritChance = valEv.CritChance,
+                    CritMultiplier = valEv.CritMultiplier,
+                    Speed = valEv.Speed,
+                    AreaOfEffectRadius = valEv.AreaOfEffectRadius,
+                    ProjectileCount = valEv.ProjectileCount,
+                    ChainCount = valEv.ChainCount,
+                    ClearScore = valFeel.ClearScore,
+                    EaseScore = valFeel.EaseScore,
+                    ClearBreakdown = valFeel.ClearBreakdown,
+                    EaseBreakdown = valFeel.EaseBreakdown,
+                    ComboLabel = "Budget",
+                    SupportsSummary = string.Join(", ", valueTierShell.SupportNames),
+                    UniquesSummary = valueTierUniques.Count > 0
+                        ? string.Join(", ", valueTierUniques.Values.Select(v => v.Name))
+                        : "(Map Rares Only)",
+                    MainSkillSlot = valueTierShell.MainSkillSlot,
+                    SkillGroups = valSkillGroups,
+                    SolvedTree = valueTierTree,
+                    Slots = valSlots,
+                    EquippedUniqueRawBySlot = valueTierUniques.ToDictionary(kv => kv.Key, kv => kv.Value.RawText),
+                    SupportGemNames = valueTierShell.SupportNames,
+                    SecondaryGroups = valSecGroups,
+                    WeaponBaseCategory = weaponCat,
+                    UseTwoHandBaseline = useTwoHand,
+                    OffhandMode = offhandMode,
+                    GrantedByUniqueName = skill.GrantedByUniqueName,
+                    GrantedSkillId = skill.GrantedSkillId,
+                    GrantedSkillLevel = skill.GrantedSkillLevel,
+                    GearTier = 1,
+                    CharacterLevel = valueCharLvl,
+                    MainGemLevel = valueTierSpec.GemLevel,
+                    MainGemQuality = valueTierSpec.GemQuality
+                });
+            }
+        }
+
+        return (outputBuilds, exportedStage1);
     }
 
     private static double ComputeLeaveOneOutPct(

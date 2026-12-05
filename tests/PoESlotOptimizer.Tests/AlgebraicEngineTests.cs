@@ -585,4 +585,85 @@ public sealed class AlgebraicEngineTests
         Assert.Equal("MidCore", mockShells[picks[1].Index].Name);
         Assert.Equal("Mirror", mockShells[picks[2].Index].Name);
     }
+
+    [Fact]
+    public async Task UnifiedCotangentSolver_AllFourPhases_LivePoBVerification()
+    {
+        using var pool = await PoBWorkerPool.CreateAsync(workerCount: 2);
+        var catalog = await pool.LoadCatalogAsync();
+        var universe = await pool.ExportAlgebraicUniverseAsync();
+        Assert.True(universe.Success);
+
+        // 1. Verify Enemy-debuff GlobalEffect unwrap in AlgebraicUniverse UtilityGems (zero hardcoding)
+        var enemyDebuffGems = universe.GetEntitiesByKind("UtilityGem")
+            .Where(e => e.Atoms.Any(a => universe.GetStatName(a.StatId).StartsWith("Enemy:", StringComparison.Ordinal)))
+            .ToList();
+        _output.WriteLine($"[v0.41 Enemy-Debuff UtilityGems] Count={enemyDebuffGems.Count} | Sample=[{string.Join(", ", enemyDebuffGems.Take(10).Select(e => e.Name))}]");
+        Assert.True(enemyDebuffGems.Count >= 10, $"Expected >= 10 UtilityGems with Enemy: debuff atoms, got {enemyDebuffGems.Count}");
+
+        // 2. Verify live CalcSensitivityAsync returns Enemy:* and GemLevel:BASE sensitivities for Arc & Essence Drain
+        var baseCfg = new BaselineConfig { GearTier = 2 };
+        var arcProf = await pool.GetSkillBaseProfileAsync("Arc", "Spell", false, baseCfg, Array.Empty<string>(), false, false);
+        var edProf = await pool.GetSkillBaseProfileAsync("Essence Drain", "Spell", false, baseCfg, Array.Empty<string>(), false, false);
+        var laProf = await pool.GetSkillBaseProfileAsync("Lightning Arrow", "EleBow", true, baseCfg, Array.Empty<string>(), false, false);
+        Assert.NotNull(arcProf);
+        Assert.NotNull(edProf);
+        Assert.NotNull(laProf);
+
+        var arcSens = await pool.CalcSensitivityAsync(new PoBEvalRequest
+        {
+            SkillGemName = "Arc",
+            SupportGemNames = ["Spell Echo", "Lightning Penetration", "Controlled Destruction"],
+            WeaponBaseCategory = "Spell",
+            UseTwoHandBaseline = false,
+            Baseline = new BaselineConfig { GearTier = 2 }
+        });
+        Assert.True(arcSens.Success);
+        _output.WriteLine($"[Arc Live Sens] EnemyLightRes={arcSens.DpsPerUnit.GetValueOrDefault("Enemy:LightningResist:BASE"):F4} | EnemyDmgTaken={arcSens.DpsPerUnit.GetValueOrDefault("Enemy:DamageTaken:INC"):F4} | GemLvl={arcSens.DpsPerUnit.GetValueOrDefault("GemLevel:BASE"):F4}");
+        Assert.True(arcSens.DpsPerUnit.GetValueOrDefault("Enemy:LightningResist:BASE") < -0.005, "Expected negative Enemy:LightningResist sensitivity for Arc");
+        Assert.True(arcSens.DpsPerUnit.GetValueOrDefault("Enemy:DamageTaken:INC") > 0.004, "Expected positive Enemy:DamageTaken sensitivity for Arc");
+        Assert.True(arcSens.DpsPerUnit.GetValueOrDefault("GemLevel:BASE") > 0.05, "Expected positive GemLevel sensitivity for Arc");
+
+        // 3. Domain-agnostic Cotangent Aux-Skill discovery (ZERO hardcoded gem names!)
+        var arcAux = CotangentActionSpace.SelectOptimalAuxSkills(universe, arcSens, arcProf!, maxAuxGroups: 2);
+        var edJac = AlgebraicSolverAdapter.BuildProfileJacobian(edProf!, "EvasionES", isCrit: false, buildEhp: true);
+        var edAux = CotangentActionSpace.SelectOptimalAuxSkills(universe, edJac, edProf!, maxAuxGroups: 2);
+        var laJac = AlgebraicSolverAdapter.BuildProfileJacobian(laProf!, "Evasion", isCrit: true, buildEhp: true);
+        var laAux = CotangentActionSpace.SelectOptimalAuxSkills(universe, laJac, laProf!, maxAuxGroups: 2);
+
+        _output.WriteLine($"[Cotangent Aux Arc] {string.Join(" | ", arcAux.Select(a => $"{a.SkillGemName}({string.Join("+", a.SupportGemNames)}) score={a.CotangentLogGain:F3}"))}");
+        _output.WriteLine($"[Cotangent Aux ED ] {string.Join(" | ", edAux.Select(a => $"{a.SkillGemName}({string.Join("+", a.SupportGemNames)}) score={a.CotangentLogGain:F3}"))}");
+        _output.WriteLine($"[Cotangent Aux LA ] {string.Join(" | ", laAux.Select(a => $"{a.SkillGemName}({string.Join("+", a.SupportGemNames)}) score={a.CotangentLogGain:F3}"))}");
+
+        Assert.NotEmpty(arcAux);
+        Assert.Contains(arcAux, a => a.IsCurseOrMark);
+        Assert.DoesNotContain(arcAux, a => a.SkillGemName.Equals("Portal", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(edAux, a => a.SkillGemName.Equals("Despair", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(laAux, a => a.IsCurseOrMark);
+        Assert.Contains(laAux, a => a.SkillGemName.Equals("Blood Rage", StringComparison.OrdinalIgnoreCase));
+
+        // 4. Live multi-skill draft verifying universal aux-skills + Shadow-Price Value Frontier + Live-Jacobian fixed-point!
+        var engine = new SlotOptimizerEngine(pool);
+        var targetSkills = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Arc", "Lightning Arrow", "Essence Drain", "Cyclone" };
+        var subset = new PoBCatalog
+        {
+            PoBVersion = catalog.PoBVersion,
+            ActiveSkills = catalog.ActiveSkills.Where(s => targetSkills.Contains(s.Name)).ToList(),
+            SupportGems = catalog.SupportGems,
+            Uniques = catalog.Uniques
+        };
+        var builds = await engine.RunOptimizationAsync(subset, null, new OptimizerSettings
+        {
+            MaxSkillsToEvaluate = 10,
+            MaxUniqueSlots = 4,
+            RequireLivePrices = false
+        });
+        foreach (var b in builds.OrderBy(b => b.SkillName).ThenBy(b => b.TotalCostChaos))
+        {
+            _output.WriteLine($"[v0.41 Draft] {b.SkillDisplayName,-34} | Tier={b.BudgetTierLabel,-8} | Cost={b.TotalCostChaos,6:0}c | PoB={b.PoBDps,10:N0} | DPS/c={b.DpsPerChaos,7:N0} | EHP={b.EhpCompact,6} | Aux=[{string.Join(",", b.SecondaryGroups.Select(g => g.SkillGemName))}] | U=[{b.UniquesSummary}]");
+        }
+        Assert.True(builds.Count >= 4, $"Expected >= 4 builds across 4 skills, got {builds.Count}");
+        Assert.True(builds.All(b => b.SecondaryGroups.Count > 0), "Expected EVERY drafted build to have PoB-verified cotangent auxiliary skills!");
+        Assert.Contains(builds, b => b.BudgetTierLabel.Equals("Budget", StringComparison.OrdinalIgnoreCase) && b.TotalCostChaos < 600.0);
+    }
 }

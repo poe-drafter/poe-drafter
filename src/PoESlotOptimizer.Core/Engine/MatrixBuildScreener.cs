@@ -687,7 +687,8 @@ public static class MatrixBuildScreener
         SurrogatePosterior? posterior = null,
         double ucbBeta = 0.0,
         int beamWidth = 4,
-        FunctorEngine? functorEngine = null)
+        FunctorEngine? functorEngine = null,
+        IReadOnlyDictionary<string, double>? cotangentUniqueMult = null)
     {
         bool allowAwakened = !settings.ExcludeAwakenedGems && tierBudgetChaos >= divRate * 1.5;
         bool hasPinnedSeed = pinnedSeedUniques is { Count: > 0 };
@@ -866,13 +867,18 @@ public static class MatrixBuildScreener
                         {
                             bool hasDirectVec = domain.UniqueGlobalFeatures.TryGetValue(u.Name, out var ugv);
                             double indirectPrior = functorEngine?.ComputeIndirectPriorMultiplier(u.Name, skill) ?? 1.0;
-                            if (!hasDirectVec && indirectPrior <= 1.01) continue;
+                            double cotPrior = cotangentUniqueMult is not null && cotangentUniqueMult.TryGetValue(u.Name, out var cm) ? cm : 1.0;
+                            if (!hasDirectVec && indirectPrior <= 1.01 && cotPrior <= 1.02) continue;
                             var tv = curBaseVec;
                             if (hasDirectVec) tv.AddInPlace(in ugv);
                             var (fastDps, fastReg) = EvaluateVector(skill, in tv, baseline, nextSlotCount, settings.RareSlotOpportunityTaxPct);
                             double itemMult = posterior is null ? 1.0 : posterior.GetUniqueAcquisitionMultiplier(u.Name, activeBeta, hasExtra);
+                            // Apply cotangent residual prior only where legacy ModFeatureVec saw minimal direct lift (prevents double-counting!)
+                            double directLift = state.RawDps > 1.0 ? fastDps / state.RawDps : 1.0;
+                            double effCotPrior = directLift < 1.05 ? cotPrior : 1.0 + (cotPrior - 1.0) * 0.25;
+                            double algPrior = Math.Max(indirectPrior, effCotPrior);
                             candRawDps = fastDps;
-                            candScore = fastDps * statePostMult * itemMult * indirectPrior;
+                            candScore = fastDps * statePostMult * itemMult * algPrior;
                             candLinkSlot = state.LinkSlot;
                             candLinkSups = state.LinkSups;
                             candRegime = fastReg;
@@ -883,8 +889,12 @@ public static class MatrixBuildScreener
                             var (sl, sups, dps, reg) = EvaluateOptimalLinkPlacement(
                                 skill, domain, state.Eq, state.LinkSups, baseline, settings.RareSlotOpportunityTaxPct);
                             double indirectPrior = functorEngine?.ComputeIndirectPriorMultiplier(u.Name, skill) ?? 1.0;
+                            double cotPrior = cotangentUniqueMult is not null && cotangentUniqueMult.TryGetValue(u.Name, out var cm) ? cm : 1.0;
+                            double directLift = state.RawDps > 1.0 ? dps / state.RawDps : 1.0;
+                            double effCotPrior = directLift < 1.05 ? cotPrior : 1.0 + (cotPrior - 1.0) * 0.25;
+                            double algPrior = Math.Max(indirectPrior, effCotPrior);
                             candRawDps = dps;
-                            candScore = ScoreBuild(dps, state.Eq, sups, reg, activeBeta) * indirectPrior;
+                            candScore = ScoreBuild(dps, state.Eq, sups, reg, activeBeta) * algPrior;
                             state.Eq.Remove(slotName);
                             candLinkSlot = sl;
                             candLinkSups = sups;

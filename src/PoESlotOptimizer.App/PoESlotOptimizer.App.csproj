@@ -10,7 +10,7 @@
     <ApplicationIcon>Assets\poe-drafter.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <AssemblyName>PoEDrafter</AssemblyName>
-    <Version>0.40.0</Version>
+    <Version>0.41.0</Version>
     <Product>PoE Drafter</Product>
     <Authors>PoE Drafter</Authors>
     <Company>PoE Drafter</Company>
